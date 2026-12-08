@@ -22,4 +22,4 @@ langgraph>=1.2.25,<2
 # Run tracking, model registry, drift monitoring and scheduled jobs.
 mlflow>=3.18.0,<4
 evidently>=0.7.23,<1
-APScheduler>=3.11,<4
+APScheduler>=3.11.3,<4
