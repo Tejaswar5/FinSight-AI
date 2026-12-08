@@ -80,7 +80,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Extract backend metadata
         id: backend-meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ steps.namespace.outputs.owner }}/finsight-backend
           tags: |
@@ -100,7 +100,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=backend
       - name: Extract frontend metadata
         id: frontend-meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ steps.namespace.outputs.owner }}/finsight-frontend
           tags: |
