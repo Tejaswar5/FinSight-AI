@@ -4,7 +4,7 @@
 -r requirements.txt
 
 # Deep learning (PyTorch auto-detects CUDA and safely falls back to CPU).
-torch>=2.14.1,<3
+torch>=2.15.0,<3
 tensorflow>=2.22,<3
 
 # Hugging Face financial NLP and sentence embeddings.
