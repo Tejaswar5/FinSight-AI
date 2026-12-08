@@ -1,0 +1,170 @@
+"""LangGraph financial agent with tool calling and deterministic fallback."""
+from typing import TypedDict, Annotated, Any
+import json
+
+try:
+    from langgraph.graph import StateGraph, END
+    from langgraph.graph.message import add_messages
+    from langgraph.prebuilt import ToolNode, tools_condition
+except ImportError:
+    StateGraph = None
+    END = None
+    add_messages = None
+    ToolNode = None
+    tools_condition = None
+
+from .config import LLM_PROVIDER, GROQ_API_KEY, OPENAI_API_KEY, LLM_MODEL, FINANCIALS_PATH
+from .finance import deterministic_answer, load_financials, summary, variance_table
+from .forecasting import detect_anomalies
+from .rag import retrieve
+
+try:
+    from langchain_core.tools import tool
+
+    @tool
+    def financial_summary_tool() -> str:
+        """Return authoritative totals for budget, actual spending, variance and departments."""
+        return json.dumps(summary(load_financials(FINANCIALS_PATH)), default=str)
+
+    @tool
+    def department_variance_tool(department: str = "") -> str:
+        """Inspect budget-versus-actual variance. Optionally filter by department name."""
+        data = variance_table(load_financials(FINANCIALS_PATH))
+        if department:
+            data = [row for row in data if department.lower() in str(row).lower()]
+        return json.dumps(data, default=str)
+
+    @tool
+    def anomaly_detection_tool() -> str:
+        """Find unusual financial records in the currently loaded financial dataset."""
+        return json.dumps(detect_anomalies(load_financials(FINANCIALS_PATH)), default=str)
+
+    FINANCIAL_TOOLS = [financial_summary_tool, department_variance_tool, anomaly_detection_tool]
+except ImportError:
+    FINANCIAL_TOOLS = []
+
+
+class AgentState(TypedDict, total=False):
+    question: str
+    intent: str
+    context: str
+    sources: list[str]
+    analysis: dict
+    answer: str
+    messages: Annotated[list[Any], add_messages] if add_messages else list
+
+
+def get_llm():
+    if LLM_PROVIDER == "groq" and GROQ_API_KEY:
+        from langchain_groq import ChatGroq
+        return ChatGroq(model=LLM_MODEL or "llama-3.3-70b-versatile", api_key=GROQ_API_KEY, temperature=0.1)
+    if LLM_PROVIDER == "openai" and OPENAI_API_KEY:
+        from langchain_openai import ChatOpenAI
+        return ChatOpenAI(model=LLM_MODEL or "gpt-4o-mini", api_key=OPENAI_API_KEY, temperature=0.1)
+    return None
+
+
+def classify(state: AgentState):
+    q = state["question"].lower()
+    document_terms = ["policy", "document", "according to", "guideline", "approval", "contract", "uploaded", "report"]
+    finance_terms = ["budget", "spend", "expense", "variance", "forecast", "anomal", "department", "financial", "revenue", "cost"]
+    intent = "finance_and_documents" if any(term in q for term in document_terms) else "financial_analysis"
+    if not any(term in q for term in finance_terms + document_terms):
+        intent = "general_financial_question"
+    return {"intent": intent}
+
+
+def retrieve_node(state: AgentState):
+    try:
+        docs = retrieve(state["question"], k=5)
+    except Exception:
+        docs = []
+    context = "\n\n".join(doc.page_content for doc in docs)
+    sources = [f"{doc.metadata.get('source', 'document')} (chunk {doc.metadata.get('chunk', '?')})" for doc in docs]
+    return {"context": context, "sources": sources}
+
+
+def analyze_node(state: AgentState):
+    answer, analysis = deterministic_answer(state["question"], load_financials(FINANCIALS_PATH))
+    return {"analysis": analysis, "answer": answer}
+
+
+def agent_node(state: AgentState):
+    llm = get_llm()
+    if not llm:
+        return {}
+    from langchain_core.messages import SystemMessage, HumanMessage
+    system = (
+        "You are FinSight AI, an enterprise FP&A analyst. You can call financial tools when needed. "
+        "Use tools for actual totals, variance details and anomalies; never invent figures. "
+        "Use retrieved document context as evidence, cite source names in square brackets, "
+        "and clearly distinguish verified facts from recommendations."
+    )
+    user = (
+        f"Question: {state['question']}\n\n"
+        f"Deterministic analysis: {json.dumps(state.get('analysis', {}), default=str)}\n\n"
+        f"Retrieved RAG context:\n{state.get('context', '')[:7000]}\n\n"
+        f"Retrieved sources: {state.get('sources', [])}"
+    )
+    model = llm.bind_tools(FINANCIAL_TOOLS) if FINANCIAL_TOOLS else llm
+    messages = state.get("messages") or [SystemMessage(content=system), HumanMessage(content=user)]
+    # Store the initial prompt in graph state so tool results retain full context.
+    response = model.invoke(messages)
+    return {"messages": ([response] if state.get("messages") else [*messages, response])}
+
+
+def route_after_agent(state: AgentState):
+    if get_llm() is None:
+        return "finalize"
+    messages = state.get("messages") or []
+    last = messages[-1] if messages else None
+    return "tools" if getattr(last, "tool_calls", None) else "finalize"
+
+
+def finalize_node(state: AgentState):
+    messages = state.get("messages") or []
+    if messages:
+        content = getattr(messages[-1], "content", "")
+        if isinstance(content, list):
+            content = " ".join(str(item.get("text", item)) if isinstance(item, dict) else str(item) for item in content)
+        if content:
+            return {"answer": str(content)}
+    base = state.get("answer", "I could not calculate an answer from the available financial data.")
+    context = state.get("context", "").strip()
+    if context:
+        base += "\n\nRelevant document context (retrieved evidence):\n" + context[:3500]
+    else:
+        base += "\n\nNo matching uploaded document evidence was found. Configure a Groq/OpenAI API key to enable LLM synthesis."
+    return {"answer": base}
+
+
+def build_graph():
+    if StateGraph is None or ToolNode is None or not FINANCIAL_TOOLS:
+        class DeterministicWorkflow:
+            def invoke(self, state, config=None):
+                result = dict(state)
+                result.update(classify(result))
+                result.update(retrieve_node(result))
+                result.update(analyze_node(result))
+                result.update(finalize_node(result))
+                return result
+        return DeterministicWorkflow()
+
+    graph = StateGraph(AgentState)
+    graph.add_node("supervisor", classify)
+    graph.add_node("retrieve", retrieve_node)
+    graph.add_node("analyze", analyze_node)
+    graph.add_node("agent", agent_node)
+    graph.add_node("tools", ToolNode(FINANCIAL_TOOLS))
+    graph.add_node("finalize", finalize_node)
+    graph.set_entry_point("supervisor")
+    graph.add_edge("supervisor", "retrieve")
+    graph.add_edge("retrieve", "analyze")
+    graph.add_edge("analyze", "agent")
+    graph.add_conditional_edges("agent", route_after_agent, {"tools": "tools", "finalize": "finalize"})
+    graph.add_edge("tools", "agent")
+    graph.add_edge("finalize", END)
+    return graph.compile()
+
+
+workflow = build_graph()

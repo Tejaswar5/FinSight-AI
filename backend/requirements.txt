@@ -1,0 +1,13 @@
+# Small, tested runtime dependency set. No local LLM weights or heavyweight ML stack.
+fastapi==0.165.2
+uvicorn[standard]==0.48.0
+python-multipart==0.0.34
+pandas==2.2.3
+numpy==2.1.3
+openpyxl==3.1.5
+pypdf==6.21.4
+python-dotenv==1.2.2
+SQLAlchemy==2.0.50
+PyJWT==2.15.0
+argon2-cffi==25.1.0
+httpx==0.28.1

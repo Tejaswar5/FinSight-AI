@@ -1,0 +1,103 @@
+"""Hybrid RAG: Chroma vector search + BM25 lexical retrieval + optional reranking."""
+from pathlib import Path
+from collections import defaultdict
+
+_embeddings = None
+_vectorstore = None
+
+
+def vectorstore():
+    global _embeddings, _vectorstore
+    if _vectorstore is None:
+        try:
+            from langchain_chroma import Chroma
+            from langchain_huggingface import HuggingFaceEmbeddings
+        except ImportError as exc:
+            raise RuntimeError("RAG dependencies are not installed. Install backend/requirements.txt.") from exc
+        from .config import CHROMA_DIR
+        _embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+        _vectorstore = Chroma(
+            collection_name="finsight_finance_docs",
+            persist_directory=CHROMA_DIR,
+            embedding_function=_embeddings,
+        )
+    return _vectorstore
+
+
+def extract_text(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        from pypdf import PdfReader
+        reader = PdfReader(str(path))
+        return "\n".join(page.extract_text() or "" for page in reader.pages)
+    if suffix in {".txt", ".md"}:
+        return path.read_text(encoding="utf-8", errors="ignore")
+    raise ValueError("Supported RAG document types: PDF, TXT, MD")
+
+
+def ingest_document(path: Path) -> int:
+    try:
+        from langchain_core.documents import Document
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+    except ImportError as exc:
+        raise RuntimeError("RAG dependencies are not installed. Install backend/requirements.txt.") from exc
+    text = extract_text(path).strip()
+    splitter = RecursiveCharacterTextSplitter(chunk_size=900, chunk_overlap=150)
+    chunks = splitter.split_text(text)
+    if not chunks:
+        return 0
+    docs = [Document(page_content=chunk, metadata={"source": path.name, "chunk": i}) for i, chunk in enumerate(chunks)]
+    vectorstore().add_documents(docs)
+    return len(docs)
+
+
+def _lexical_candidates(query: str, limit: int = 30):
+    """Build a BM25 candidate set from the persisted Chroma collection."""
+    try:
+        from rank_bm25 import BM25Okapi
+        from langchain_core.documents import Document
+        raw = vectorstore().get(include=["documents", "metadatas"])
+        texts = raw.get("documents") or []
+        metadatas = raw.get("metadatas") or [{} for _ in texts]
+        if not texts:
+            return []
+        tokens = [str(text).lower().split() for text in texts]
+        scores = BM25Okapi(tokens).get_scores(query.lower().split())
+        ranked = sorted(range(len(texts)), key=lambda i: float(scores[i]), reverse=True)[:limit]
+        return [(float(scores[i]), Document(page_content=texts[i], metadata=metadatas[i] or {})) for i in ranked if scores[i] > 0]
+    except Exception:
+        # Vector retrieval remains available if lexical dependencies/corpus are absent.
+        return []
+
+
+def retrieve(query: str, k: int = 4) -> list:
+    """Reciprocal-rank fusion of semantic and lexical results, with optional reranking."""
+    store = vectorstore()
+    vector_docs = store.similarity_search(query, k=max(k * 3, 10))
+    lexical = _lexical_candidates(query)
+    fused = defaultdict(float)
+    docs_by_key = {}
+    for ranking in (vector_docs, [doc for _, doc in lexical]):
+        for rank, doc in enumerate(ranking, start=1):
+            key = (doc.metadata.get("source"), doc.metadata.get("chunk"), doc.page_content[:120])
+            docs_by_key[key] = doc
+            fused[key] += 1.0 / (60 + rank)  # Reciprocal Rank Fusion
+    ranked_docs = [docs_by_key[key] for key, _ in sorted(fused.items(), key=lambda item: item[1], reverse=True)]
+
+    # Optional cross-encoder reranker. Enable with RAG_RERANK=true; model loads lazily.
+    from .config import RAG_RERANK
+    if RAG_RERANK and ranked_docs:
+        try:
+            from sentence_transformers import CrossEncoder
+            global _reranker
+            if _reranker is None:
+                _reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+            pairs = [[query, doc.page_content] for doc in ranked_docs[:20]]
+            scores = _reranker.predict(pairs)
+            ranked_docs = [doc for _, doc in sorted(zip(scores, ranked_docs[:20]), key=lambda pair: float(pair[0]), reverse=True)]
+        except Exception:
+            pass
+    return ranked_docs[:k]
+
+
+_reranker = None

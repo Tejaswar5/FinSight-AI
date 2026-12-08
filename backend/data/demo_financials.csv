@@ -1,0 +1,17 @@
+department,category,period,budget,actual
+Marketing,Campaigns,Q1,50000,57500
+Engineering,Cloud & Tools,Q1,80000,76000
+Sales,Travel,Q1,30000,36500
+Operations,Facilities,Q1,40000,39000
+Marketing,Campaigns,Q2,55000,62000
+Engineering,Cloud & Tools,Q2,85000,89000
+Sales,Travel,Q2,32000,30000
+Operations,Facilities,Q2,42000,44500
+Marketing,Campaigns,Q3,60000,65500
+Engineering,Cloud & Tools,Q3,88000,93000
+Sales,Travel,Q3,34000,35500
+Operations,Facilities,Q3,44000,43000
+Marketing,Campaigns,Q4,62000,69000
+Engineering,Cloud & Tools,Q4,92000,96000
+Sales,Travel,Q4,36000,39000
+Operations,Facilities,Q4,46000,47000

@@ -1,0 +1,11 @@
+[run]
+source = app
+omit =
+    app/ml/financial_transformer.py
+    app/ml/embeddings.py
+    app/ml/vector_store.py
+    app/ml/tracking.py
+    app/ml/agents.py
+
+[report]
+show_missing = True
