@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from conftest import auth, bootstrap
+from conftest import auth, bootstrap, verified_login
 
 
 def _premium_token(client):
@@ -23,12 +23,8 @@ def _premium_token(client):
             "plan": "premium",
         },
     )
-    login = client.post(
-        "/api/auth/login",
-        json={"email": "advanced@example.com", "password": "Advanced-User-Password-123!"},
-    )
-    assert login.status_code == 200, login.text
-    return login.json()["access_token"]
+    token, _ = verified_login(client, "advanced@example.com", "Advanced-User-Password-123!")
+    return token
 
 
 def _series_frame(periods: int = 10) -> pd.DataFrame:
@@ -81,10 +77,7 @@ def test_advanced_api_status_and_authorization(client):
             "plan": "standard",
         },
     )
-    standard_token = client.post(
-        "/api/auth/login",
-        json={"email": "advanced-standard@example.com", "password": "Standard-User-Password-123!"},
-    ).json()["access_token"]
+    standard_token, _ = verified_login(client, "advanced-standard@example.com", "Standard-User-Password-123!")
     assert client.get("/api/ml/advanced/status", headers=auth(standard_token)).status_code == 402
     assert client.post("/api/ml/advanced/train", headers=auth(standard_token)).status_code == 402
 
