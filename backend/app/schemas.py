@@ -109,3 +109,26 @@ class PasswordChange(BaseModel):
 
 class SentimentRequest(BaseModel):
     text: str = Field(min_length=1, max_length=12000)
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=320)
+    full_name: str = Field(min_length=2, max_length=120)
+    password: str = Field(min_length=12, max_length=128)
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_full_name(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("Full name must contain at least two non-space characters.")
+        return value
+
+
+class OTPVerifyRequest(BaseModel):
+    challenge_id: str = Field(min_length=32, max_length=64)
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\\d{6}$")
+
+
+class OTPResendRequest(BaseModel):
+    challenge_id: str = Field(min_length=32, max_length=64)
