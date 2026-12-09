@@ -233,6 +233,8 @@ def _issue_otp(db: Session, email: str, purpose: str, *, full_name: str | None =
         OTPChallenge.email == email, OTPChallenge.purpose == purpose,
         OTPChallenge.consumed_at.is_(None),
     )).all()
+    if any((now - _utc(item.last_sent_at)).total_seconds() < 60 for item in previous):
+        raise HTTPException(status_code=429, detail="Please wait 60 seconds before requesting another code.")
     for item in previous:
         item.consumed_at = now
     challenge_id = uuid.uuid4().hex
@@ -326,7 +328,7 @@ def verify_otp(payload: OTPVerifyRequest, db: Session = Depends(get_db)):
             db.commit()
             raise HTTPException(status_code=401, detail="This account is unavailable. Sign in again.")
         user.last_login_at = now
-        _login_attempts.clear()
+
     else:
         db.commit()
         raise HTTPException(status_code=400, detail="Unknown verification request. Start again.")
