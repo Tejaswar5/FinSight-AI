@@ -72,6 +72,30 @@ LLM_MODEL=openai/gpt-oss-120b
 
 Or select `openai` and configure `OPENAI_API_KEY`; the default is `gpt-6-luna`. You may override either provider model with `LLM_MODEL`. Do not commit `.env`. When a hosted provider is enabled, the question, deterministic analytics payload and retrieved document excerpts are sent to that provider. Review your organization's data-sharing policy before enabling it.
 
+
+## Email verification (Gmail OTP)
+
+Public registration now requires a six-digit email verification code. Every password-based sign-in for existing users (including administrator-created users) also requires a fresh email code before a session token is issued. Codes expire after five minutes, are single-use, are stored as keyed hashes, and allow at most five verification attempts. A 60-second resend/request cooldown is enforced. The one-time first-administrator bootstrap remains a separate setup-key-protected operation; subsequent administrator sign-ins use OTP.
+
+To enable delivery through Gmail:
+
+1. Use a Google account with 2-Step Verification enabled.
+2. Create a Google **App Password** for FinSight. Do not use your normal Google account password.
+3. In the private project-root `.env` file, set:
+
+```dotenv
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=your-sending-account@gmail.com
+SMTP_APP_PASSWORD=your-16-character-google-app-password
+SMTP_FROM_EMAIL=your-sending-account@gmail.com
+```
+
+4. Keep `.env` private and never commit or paste the App Password into issues or chat.
+5. Restart/rebuild the backend so the container receives the new environment values. Gmail SMTP requires outbound network access.
+
+If SMTP is not configured or Gmail rejects delivery, registration/login OTP requests return a clear service error and do not issue a session. OTP delivery is not simulated in production.
+
 ## Advanced AI/ML stack (optional)
 
 The project contains working modules for: PyTorch and TensorFlow financial sequence transformers; Hugging Face Transformers/FinBERT; Sentence Transformers embeddings; persistent ChromaDB and FAISS vector stores; hybrid lexical + semantic RAG with reciprocal-rank fusion and optional CrossEncoder reranking; LangChain retrieval integration; LangGraph intent/research/finance/response agents; MLflow experiment tracking and best-effort model registry; PSI/Evidently drift monitoring; APScheduler interval retraining; and CUDA detection with CPU fallback.
