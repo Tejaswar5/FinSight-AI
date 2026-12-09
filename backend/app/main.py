@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PureWindowsPath
+import hashlib
 import hmac
 import json
+import secrets
+import uuid
 import re
 import time
 
@@ -20,7 +23,7 @@ from sqlalchemy.orm import Session
 from . import __version__
 from .ai import ai_status
 from .agent import run_financial_agent
-from .config import APP_ENV, APP_NAME, BOOTSTRAP_SECRET, CORS_ORIGINS, MAX_UPLOAD_MB, UPLOAD_DIR
+from .config import APP_ENV, APP_NAME, BOOTSTRAP_SECRET, CORS_ORIGINS, MAX_UPLOAD_MB, UPLOAD_DIR, SMTP_USER, SMTP_APP_PASSWORD
 from .database import Base, SessionLocal, engine, get_db
 from .documents import ingest_document, list_documents, search_documents
 from .finance import (
@@ -28,9 +31,9 @@ from .finance import (
     records_dataframe, replace_financial_records, summary, variance_table,
 )
 from .forecasting import forecast_series, scenario_analysis, train_forecast_model
-from .models import AdvancedMLRun, AuditLog, AuthSession, Document, FinancialRecord, MLRun, Organization, User
+from .models import AdvancedMLRun, AuditLog, AuthSession, Document, FinancialRecord, MLRun, Organization, OTPChallenge, User
 from .reports import build_report
-from .schemas import BootstrapRequest, ChatRequest, LoginRequest, PasswordChange, ScenarioRequest, SentimentRequest, UserCreate, UserUpdate
+from .schemas import BootstrapRequest, ChatRequest, LoginRequest, OTPResendRequest, OTPVerifyRequest, PasswordChange, RegisterRequest, ScenarioRequest, SentimentRequest, UserCreate, UserUpdate
 from .ml.capabilities import get_capabilities
 from .ml.drift import detect_drift
 from .ml.financial_transformer import analyze_financial_sentiment, forecast_saved_transformer
@@ -39,6 +42,7 @@ from .ml.hybrid_rag import hybrid_search_documents
 from .ml.scheduler import scheduler_status, start_retraining_scheduler, stop_retraining_scheduler
 from .ml.service import activate_committed_promotion, run_advanced_training, serialize_advanced_run
 from .security import create_access_token, decode_access_token, hash_password, validate_password, verify_password
+from .email_otp import EmailDeliveryError, send_otp_email
 
 
 @asynccontextmanager
@@ -213,9 +217,58 @@ def bootstrap_admin(payload: BootstrapRequest, db: Session = Depends(get_db)):
     return {"access_token": token, "token_type": "bearer", "expires_at": expires.isoformat(), "user": user_payload(user)}
 
 
-@app.post("/api/auth/login")
+def _otp_digest(challenge_id: str, code: str) -> str:
+    return hmac.new(JWT_SECRET.encode("utf-8"), f"{challenge_id}:{code}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def _issue_otp(db: Session, email: str, purpose: str, *, full_name: str | None = None,
+               password_hash: str | None = None, user_id: int | None = None) -> dict:
+    now = datetime.now(timezone.utc)
+    # Only one live challenge per email and purpose; previous codes stop working.
+    previous = db.scalars(select(OTPChallenge).where(
+        OTPChallenge.email == email, OTPChallenge.purpose == purpose,
+        OTPChallenge.consumed_at.is_(None),
+    )).all()
+    for item in previous:
+        item.consumed_at = now
+    challenge_id = uuid.uuid4().hex
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    challenge = OTPChallenge(
+        id=challenge_id, email=email, purpose=purpose, full_name=full_name,
+        password_hash=password_hash, user_id=user_id, code_hash=_otp_digest(challenge_id, code),
+        attempts=0, expires_at=now + timedelta(minutes=5), created_at=now, last_sent_at=now,
+    )
+    db.add(challenge)
+    db.commit()
+    try:
+        send_otp_email(email, code, purpose)
+    except EmailDeliveryError as exc:
+        db.delete(challenge)
+        db.commit()
+        raise HTTPException(status_code=503, detail=str(exc))
+    return {"message": "A verification code has been sent to your email address.",
+            "challenge_id": challenge_id, "expires_in_seconds": 300, "resend_after_seconds": 60}
+
+
+@app.post("/api/auth/register", status_code=202)
+def register(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    email = validate_email(payload.email)
+    org = get_default_organization(db)
+    if db.scalar(select(User.id).where(User.organization_id == org.id, User.email == email)):
+        raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    try:
+        password_hash = hash_password(payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return _issue_otp(db, email, "register", full_name=payload.full_name.strip(), password_hash=password_hash)
+
+
+@app.post("/api/auth/login", status_code=202)
 def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
-    import time
     client_ip = request.client.host if request.client else "unknown"
     now = time.monotonic()
     attempts = [stamp for stamp in _login_attempts.get(client_ip, []) if now - stamp < 60]
@@ -224,17 +277,86 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
     attempts.append(now)
     _login_attempts[client_ip] = attempts
     org = get_default_organization(db)
-    email = payload.email.strip().lower()
+    email = validate_email(payload.email)
     user = db.scalar(select(User).where(User.organization_id == org.id, User.email == email))
     if user is None or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Email or password is incorrect.")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="This account is inactive. Contact your administrator.")
-    user.last_login_at = datetime.now(timezone.utc)
-    _login_attempts.pop(client_ip, None)
+    return _issue_otp(db, email, "login", user_id=user.id)
+
+
+@app.post("/api/auth/otp/verify")
+def verify_otp(payload: OTPVerifyRequest, db: Session = Depends(get_db)):
+    challenge = db.get(OTPChallenge, payload.challenge_id)
+    now = datetime.now(timezone.utc)
+    if challenge is None or challenge.consumed_at is not None:
+        raise HTTPException(status_code=400, detail="This verification request is invalid. Start again.")
+    if _utc(challenge.expires_at) <= now:
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=400, detail="This code has expired. Request a new one.")
+    if challenge.attempts >= 5:
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=429, detail="Too many incorrect codes. Start again.")
+    if not hmac.compare_digest(challenge.code_hash, _otp_digest(challenge.id, payload.code)):
+        challenge.attempts += 1
+        if challenge.attempts >= 5:
+            challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=400, detail="The verification code is incorrect.")
+    challenge.consumed_at = now
+    org = get_default_organization(db)
+    if challenge.purpose == "register":
+        if not challenge.full_name or not challenge.password_hash:
+            db.commit()
+            raise HTTPException(status_code=400, detail="Registration request is incomplete. Start again.")
+        if db.scalar(select(User.id).where(User.organization_id == org.id, User.email == challenge.email)):
+            db.commit()
+            raise HTTPException(status_code=409, detail="An account with this email already exists.")
+        user = User(organization_id=org.id, email=challenge.email, full_name=challenge.full_name,
+                    password_hash=challenge.password_hash, role="user", plan="standard", is_active=True)
+        db.add(user)
+        db.flush()
+        add_audit(db, user, "account.registered", "user", str(user.id), "Email address verified during registration.")
+    elif challenge.purpose == "login":
+        user = db.get(User, challenge.user_id) if challenge.user_id else None
+        if user is None or not user.is_active or user.email != challenge.email:
+            db.commit()
+            raise HTTPException(status_code=401, detail="This account is unavailable. Sign in again.")
+        user.last_login_at = now
+        _login_attempts.clear()
+    else:
+        db.commit()
+        raise HTTPException(status_code=400, detail="Unknown verification request. Start again.")
     token, expires = issue_access_token(db, user)
     db.commit()
+    db.refresh(user)
     return {"access_token": token, "token_type": "bearer", "expires_at": expires.isoformat(), "user": user_payload(user)}
+
+
+@app.post("/api/auth/otp/resend")
+def resend_otp(payload: OTPResendRequest, db: Session = Depends(get_db)):
+    challenge = db.get(OTPChallenge, payload.challenge_id)
+    now = datetime.now(timezone.utc)
+    if challenge is None or challenge.consumed_at is not None or _utc(challenge.expires_at) <= now:
+        raise HTTPException(status_code=400, detail="This verification request has expired. Start again.")
+    if (now - _utc(challenge.last_sent_at)).total_seconds() < 60:
+        raise HTTPException(status_code=429, detail="Please wait 60 seconds between code requests.")
+    if challenge.attempts >= 5:
+        raise HTTPException(status_code=429, detail="Too many incorrect codes. Start again.")
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    challenge.code_hash = _otp_digest(challenge.id, code)
+    challenge.attempts = 0
+    challenge.last_sent_at = now
+    challenge.expires_at = now + timedelta(minutes=5)
+    db.commit()
+    try:
+        send_otp_email(challenge.email, code, challenge.purpose)
+    except EmailDeliveryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return {"message": "A new verification code has been sent.", "expires_in_seconds": 300, "resend_after_seconds": 60}
 
 
 @app.get("/api/auth/me")
