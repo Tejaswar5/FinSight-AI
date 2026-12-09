@@ -26,6 +26,13 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 LLM_TIMEOUT_SECONDS = max(5, min(int(os.getenv("LLM_TIMEOUT_SECONDS", "25")), 60))
 
+# Gmail SMTP: use a Google App Password, never the normal Google account password.
+SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
+SMTP_APP_PASSWORD = os.getenv("SMTP_APP_PASSWORD", "").replace(" ", "").strip()
+SMTP_FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL", SMTP_USER).strip()
+
 if APP_ENV == "production" and len(JWT_SECRET) < 48:
     raise RuntimeError("JWT_SECRET must contain at least 48 characters in production.")
 if APP_ENV == "production" and len(BOOTSTRAP_SECRET) < 32:
