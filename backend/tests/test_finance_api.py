@@ -1,4 +1,4 @@
-from conftest import auth, bootstrap
+from conftest import auth, bootstrap, verified_login
 
 
 def test_dashboard_summary_and_anomalies(client):
@@ -31,7 +31,7 @@ def test_standard_user_cannot_import(client):
         "email": "limited@example.com", "full_name": "Limited User",
         "password": "Limited-User-Password-123!", "role": "user", "plan": "premium",
     }).json()
-    token = client.post("/api/auth/login", json={"email": "limited@example.com", "password": "Limited-User-Password-123!"}).json()["access_token"]
+    token, _ = verified_login(client, "limited@example.com", "Limited-User-Password-123!")
     response = client.post("/api/financials/import", headers=auth(token), files={"file": ("finance.csv", b"department,category,period,budget,actual\nOps,Travel,Q1,10,11\n", "text/csv")})
     assert response.status_code == 403
 
@@ -91,9 +91,7 @@ def test_ml_studio_is_premium_only(client):
         "email": "ml-standard@example.com", "full_name": "ML Standard",
         "password": "ML-Standard-Password-123!", "role": "user", "plan": "standard",
     })
-    token = client.post("/api/auth/login", json={
-        "email": "ml-standard@example.com", "password": "ML-Standard-Password-123!",
-    }).json()["access_token"]
+    token, _ = verified_login(client, "ml-standard@example.com", "ML-Standard-Password-123!")
     assert client.post("/api/ml/forecast/run", headers=auth(token)).status_code == 402
     assert client.get("/api/ml/anomalies", headers=auth(token)).status_code == 402
 
