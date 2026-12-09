@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from . import __version__
 from .ai import ai_status
 from .agent import run_financial_agent
-from .config import APP_ENV, APP_NAME, BOOTSTRAP_SECRET, CORS_ORIGINS, MAX_UPLOAD_MB, UPLOAD_DIR, SMTP_USER, SMTP_APP_PASSWORD
+from .config import APP_ENV, APP_NAME, BOOTSTRAP_SECRET, CORS_ORIGINS, MAX_UPLOAD_MB, UPLOAD_DIR, JWT_SECRET
 from .database import Base, SessionLocal, engine, get_db
 from .documents import ingest_document, list_documents, search_documents
 from .finance import (
