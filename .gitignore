@@ -32,3 +32,8 @@ backend/data/models/**
 !backend/data/models/.gitkeep
 backend/data/ml_tracking/**
 !backend/data/ml_tracking/.gitkeep
+
+backend/.venv312/
+
+# Generated MLflow experiment data.
+/mlruns/

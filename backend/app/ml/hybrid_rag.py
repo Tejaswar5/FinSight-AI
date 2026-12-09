@@ -46,15 +46,18 @@ def hybrid_search_documents(db: Session, organization_id: int, query: str, limit
 
     # Optional CrossEncoder reranking. If weights are not present or cannot be loaded,
     # reciprocal-rank fusion remains the deterministic fallback.
-    try:
-        import os
-        reranker = _get_reranker(os.getenv("RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"))
-        rerank_scores = reranker.predict([(query, item["content"]) for item in merged])
-        for item, score in zip(merged, rerank_scores):
-            item["rerank_score"] = float(score)
-        merged.sort(key=lambda item: item.get("rerank_score", item["score"]), reverse=True)
-        backend += "+cross-encoder"
-    except Exception:
+    if semantic and merged:
+        try:
+            import os
+            reranker = _get_reranker(os.getenv("RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"))
+            rerank_scores = reranker.predict([(query, item["content"]) for item in merged])
+            for item, score in zip(merged, rerank_scores):
+                item["rerank_score"] = float(score)
+            merged.sort(key=lambda item: item.get("rerank_score", item["score"]), reverse=True)
+            backend += "+cross-encoder"
+        except Exception:
+            merged.sort(key=lambda item: item["score"], reverse=True)
+    else:
         merged.sort(key=lambda item: item["score"], reverse=True)
 
     results = merged[:max(1, min(limit, 20))]
@@ -66,7 +69,7 @@ def hybrid_search_documents(db: Session, organization_id: int, query: str, limit
         to_documents = RunnableLambda(lambda rows: [LCDocument(page_content=row["content"], metadata={k: v for k, v in row.items() if k != "content"}) for row in rows])
         to_payload = RunnableLambda(lambda docs: [{"content": doc.page_content, **doc.metadata} for doc in docs])
         results = (to_documents | to_payload).invoke(results)
-        backend += "+langchain"
+        # LangChain is an internal document wrapper, not a retrieval backend.
     except Exception:
         pass
     return results, backend

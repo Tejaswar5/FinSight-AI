@@ -9,7 +9,7 @@ class SentenceEmbeddingService:
     """Lazy, normalized SentenceTransformer embeddings; no model download at import time."""
 
     def __init__(self, model_name: str | None = None):
-        self.model_name = model_name or os.getenv("EMBEDDING_MODEL", "baconnier/Finance_embedding_small_en-V1.5")
+        self.model_name = model_name or os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
         self._model = None
 
     def _load(self):
