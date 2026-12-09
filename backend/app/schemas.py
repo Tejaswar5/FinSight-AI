@@ -127,7 +127,7 @@ class RegisterRequest(BaseModel):
 
 class OTPVerifyRequest(BaseModel):
     challenge_id: str = Field(min_length=32, max_length=64)
-    code: str = Field(min_length=6, max_length=6, pattern=r"^\\d{6}$")
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
 class OTPResendRequest(BaseModel):
