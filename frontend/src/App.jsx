@@ -257,7 +257,7 @@ function AuthScreen({ mode, setMode, bootstrapRequired, onAuth, initialError }) 
     {error && <div className="alert alert-error" role="alert">{error}</div>}
     {notice && <div className="alert alert-success" role="status">{notice}</div>}
     {isOTP ? <form onSubmit={verify} className="auth-form">
-      <label>6-digit email code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength="6" maxLength="6" value={otp} onChange={(e) => setOtp(e.target.value.replace(/\\D/g, '').slice(0, 6))} placeholder="000000" /></label>
+      <label>6-digit email code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength="6" maxLength="6" value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" /></label>
       <button className="btn btn-primary btn-wide" disabled={busy || otp.length !== 6}>{busy ? 'Verifying…' : 'Verify and continue →'}</button>
       <button type="button" className="btn btn-secondary btn-wide" disabled={busy} onClick={resend}>Send a new code</button>
       <button type="button" className="btn btn-quiet btn-wide" disabled={busy} onClick={() => { setStep('credentials'); setOtp(''); setChallengeId(''); setNotice(''); }}>Back</button>
