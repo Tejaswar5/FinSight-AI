@@ -178,7 +178,9 @@ def test_otp_rejects_wrong_codes_and_resend_cooldown(client):
     })
     assert started.status_code == 202
     challenge_id = started.json()["challenge_id"]
-    wrong = client.post("/api/auth/otp/verify", json={"challenge_id": challenge_id, "code": "000000"})
+    _, actual_code, _ = sent_otp_messages.pop()
+    wrong_code = "000000" if actual_code != "000000" else "000001"
+    wrong = client.post("/api/auth/otp/verify", json={"challenge_id": challenge_id, "code": wrong_code})
     assert wrong.status_code == 400
     resend = client.post("/api/auth/otp/resend", json={"challenge_id": challenge_id})
     assert resend.status_code == 429
