@@ -197,36 +197,80 @@ function AuthScreen({ mode, setMode, bootstrapRequired, onAuth, initialError }) 
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
   const [bootstrapSecret, setBootstrapSecret] = useState('');
+  const [challengeId, setChallengeId] = useState('');
+  const [otp, setOtp] = useState('');
+  const [step, setStep] = useState('credentials');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError || '');
+  const [notice, setNotice] = useState('');
 
   async function submit(event) {
+    event.preventDefault(); setBusy(true); setError(''); setNotice('');
+    try {
+      if (mode === 'bootstrap') {
+        const payload = await api('/api/auth/bootstrap', null, { method: 'POST', body: JSON.stringify({ email, full_name: fullName, password, bootstrap_secret: bootstrapSecret }) });
+        onAuth(payload);
+      } else {
+        const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
+        const body = mode === 'register' ? { email, full_name: fullName, password } : { email, password };
+        const result = await api(endpoint, null, { method: 'POST', body: JSON.stringify(body) });
+        setChallengeId(result.challenge_id);
+        setStep('otp');
+        setNotice('Check your inbox for the 6-digit verification code. It expires in 5 minutes.');
+      }
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  async function verify(event) {
     event.preventDefault(); setBusy(true); setError('');
     try {
-      const payload = mode === 'bootstrap'
-        ? await api('/api/auth/bootstrap', null, { method: 'POST', body: JSON.stringify({ email, full_name: fullName, password, bootstrap_secret: bootstrapSecret }) })
-        : await api('/api/auth/login', null, { method: 'POST', body: JSON.stringify({ email, password }) });
+      const payload = await api('/api/auth/otp/verify', null, { method: 'POST', body: JSON.stringify({ challenge_id: challengeId, code: otp }) });
       onAuth(payload);
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
 
+  async function resend() {
+    setBusy(true); setError('');
+    try {
+      const result = await api('/api/auth/otp/resend', null, { method: 'POST', body: JSON.stringify({ challenge_id: challengeId }) });
+      setNotice(result.message + ' The new code expires in 5 minutes.');
+      setOtp('');
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  function changeMode(next) {
+    setMode(next); setStep('credentials'); setChallengeId(''); setOtp(''); setError(''); setNotice('');
+  }
+
+  const isBootstrap = mode === 'bootstrap';
+  const isRegister = mode === 'register';
+  const isOTP = step === 'otp' && !isBootstrap;
+
   return <div className="auth-page"><div className="auth-orb orb-one"/><div className="auth-orb orb-two"/><section className="auth-card">
     <div className="auth-brand"><div className="brand-mark">F</div><div><strong>FinSight <em>AI</em></strong><small>ENTERPRISE 3.1</small></div></div>
-    <div className="auth-eyebrow">{mode === 'bootstrap' ? 'FIRST-TIME WORKSPACE SETUP' : 'WELCOME BACK'}</div>
-    <h1>{mode === 'bootstrap' ? 'Create your admin account.' : 'Your financial command center.'}</h1>
-    <p className="auth-subtitle">{mode === 'bootstrap' ? 'The first account becomes the workspace administrator and receives full premium access.' : 'Sign in to your organization’s secure financial workspace.'}</p>
+    <div className="auth-eyebrow">{isBootstrap ? 'FIRST-TIME WORKSPACE SETUP' : isOTP ? 'EMAIL VERIFICATION' : isRegister ? 'CREATE YOUR ACCOUNT' : 'WELCOME BACK'}</div>
+    <h1>{isBootstrap ? 'Create your admin account.' : isOTP ? 'Enter your verification code.' : isRegister ? 'Create your FinSight account.' : 'Your financial command center.'}</h1>
+    <p className="auth-subtitle">{isBootstrap ? 'The first account becomes the workspace administrator and receives full premium access.' : isOTP ? `We sent a one-time code to ${email}. Verify it to continue.` : isRegister ? 'Create a standard workspace account. Email verification is required before access is granted.' : 'Sign in securely. Every password sign-in requires an email verification code.'}</p>
     {error && <div className="alert alert-error" role="alert">{error}</div>}
-    <form onSubmit={submit} className="auth-form">
-      {mode === 'bootstrap' && <label>Full name<input required minLength="2" maxLength="120" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your name" autoComplete="name" /></label>}
-      {mode === 'bootstrap' && <label>Workspace setup key <span className="muted-inline">(required in production; optional locally)</span><input type="password" value={bootstrapSecret} onChange={(e) => setBootstrapSecret(e.target.value)} placeholder="Copy BOOTSTRAP_SECRET from .env" autoComplete="off" /></label>}
+    {notice && <div className="alert alert-success" role="status">{notice}</div>}
+    {isOTP ? <form onSubmit={verify} className="auth-form">
+      <label>6-digit email code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength="6" maxLength="6" value={otp} onChange={(e) => setOtp(e.target.value.replace(/\\D/g, '').slice(0, 6))} placeholder="000000" /></label>
+      <button className="btn btn-primary btn-wide" disabled={busy || otp.length !== 6}>{busy ? 'Verifying…' : 'Verify and continue →'}</button>
+      <button type="button" className="btn btn-secondary btn-wide" disabled={busy} onClick={resend}>Send a new code</button>
+      <button type="button" className="btn btn-quiet btn-wide" disabled={busy} onClick={() => { setStep('credentials'); setOtp(''); setChallengeId(''); setNotice(''); }}>Back</button>
+    </form> : <form onSubmit={submit} className="auth-form">
+      {(isBootstrap || isRegister) && <label>Full name<input required minLength="2" maxLength="120" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your name" autoComplete="name" /></label>}
+      {isBootstrap && <label>Workspace setup key <span className="muted-inline">(required in production; optional locally)</span><input type="password" value={bootstrapSecret} onChange={(e) => setBootstrapSecret(e.target.value)} placeholder="Copy BOOTSTRAP_SECRET from .env" autoComplete="off" /></label>}
       <label>Work email<input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" autoComplete="username" /></label>
-      <label>Password<input required type="password" minLength={mode === 'bootstrap' ? 12 : 1} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={mode === 'bootstrap' ? '12+ characters, upper/lower, number and symbol' : 'Enter your password'} autoComplete={mode === 'bootstrap' ? 'new-password' : 'current-password'} /></label>
-      {mode === 'bootstrap' && <small className="password-hint">Use at least 12 characters with upper- and lower-case letters, a number and a symbol.</small>}
-      <button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Please wait…' : mode === 'bootstrap' ? 'Create administrator →' : 'Sign in →'}</button>
-    </form>
-    {!bootstrapRequired && <div className="auth-switch">{mode === 'login' ? 'Workspace setup already completed.' : 'Already have an account?'} {mode !== 'login' && <button onClick={() => setMode('login')}>Sign in</button>}</div>}
-    <div className="auth-foot"><span>Encrypted password storage</span><span>Workspace-scoped data</span></div>
+      <label>Password<input required type="password" minLength={isBootstrap || isRegister ? 12 : 1} maxLength="128" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={isBootstrap || isRegister ? '12+ characters, upper/lower, number and symbol' : 'Enter your password'} autoComplete={isBootstrap || isRegister ? 'new-password' : 'current-password'} /></label>
+      {(isBootstrap || isRegister) && <small className="password-hint">Use at least 12 characters with upper- and lower-case letters, a number and a symbol.</small>}
+      <button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Please wait…' : isBootstrap ? 'Create administrator →' : isRegister ? 'Create account and send code →' : 'Continue with email OTP →'}</button>
+    </form>}
+    {!isBootstrap && <div className="auth-switch">{isRegister ? 'Already have an account?' : 'New to FinSight?'} <button type="button" onClick={() => changeMode(isRegister ? 'login' : 'register')}>{isRegister ? 'Sign in' : 'Create account'}</button></div>}
+    <div className="auth-foot"><span>Password-protected accounts</span><span>Email OTP verification</span></div>
   </section><div className="auth-side-note"><span className="pulse-dot"/> Deterministic finance calculations · Optional hosted AI</div></div>;
 }
 
