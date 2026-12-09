@@ -1,4 +1,4 @@
-from conftest import auth, bootstrap
+from conftest import auth, bootstrap, verified_login
 
 
 def premium_user(client):
@@ -7,8 +7,8 @@ def premium_user(client):
         "email": "premium@example.com", "full_name": "Premium User",
         "password": "Premium-User-Password-123!", "role": "user", "plan": "premium",
     }).json()
-    login = client.post("/api/auth/login", json={"email": "premium@example.com", "password": "Premium-User-Password-123!"})
-    return login.json()["access_token"]
+    token, _ = verified_login(client, "premium@example.com", "Premium-User-Password-123!")
+    return token
 
 
 def test_document_ingest_and_search(client):
@@ -29,7 +29,7 @@ def test_document_search_is_org_scoped_and_requires_premium(client):
         "email": "basic@example.com", "full_name": "Basic User",
         "password": "Basic-User-Password-123!", "role": "user", "plan": "standard",
     }).json()
-    standard_token = client.post("/api/auth/login", json={"email": "basic@example.com", "password": "Basic-User-Password-123!"}).json()["access_token"]
+    standard_token, _ = verified_login(client, "basic@example.com", "Basic-User-Password-123!")
     assert client.get("/api/documents", headers=auth(standard_token)).status_code == 402
     assert client.post("/api/documents/upload", headers=auth(standard_token), files={"file": ("doc.txt", b"approval policy", "text/plain")}).status_code == 402
 
