@@ -1,28 +1,44 @@
+
 name: finsight-ai-enterprise
+
 services:
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
+
     environment:
       APP_ENV: production
       DATABASE_URL: sqlite:////app/data/finsight.db
+
       JWT_SECRET: ${JWT_SECRET:?Create a .env file first. Run scripts/setup-local.ps1 or see README.}
       BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET:?Set BOOTSTRAP_SECRET in .env before production bootstrap.}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-720}
+
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       UPLOAD_DIR: /app/uploads
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-15}
+
       LLM_PROVIDER: ${LLM_PROVIDER:-none}
       LLM_MODEL: ${LLM_MODEL:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-25}
+
+      # Gmail SMTP - Email OTP
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:?Set SMTP_USER in .env}
+      SMTP_APP_PASSWORD: ${SMTP_APP_PASSWORD:?Set SMTP_APP_PASSWORD in .env}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:?Set SMTP_FROM_EMAIL in .env}
+
     volumes:
       - ./backend/data:/app/data
       - ./backend/uploads:/app/uploads
+
     restart: unless-stopped
     mem_limit: 2g
+
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 20s
@@ -34,10 +50,13 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+
     ports:
       - "3000:80"
+
     depends_on:
       backend:
         condition: service_healthy
+
     restart: unless-stopped
     mem_limit: 256m
