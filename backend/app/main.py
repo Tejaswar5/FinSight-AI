@@ -285,6 +285,7 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
         raise HTTPException(status_code=401, detail="Email or password is incorrect.")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="This account is inactive. Contact your administrator.")
+    _login_attempts.pop(client_ip, None)
     return _issue_otp(db, email, "login", user_id=user.id)
 
 
