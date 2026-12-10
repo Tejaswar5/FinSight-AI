@@ -1,3 +1,7 @@
+from io import BytesIO
+
+import pandas as pd
+
 from conftest import auth, bootstrap, verified_login
 
 
@@ -42,6 +46,69 @@ def test_import_rejects_missing_columns_and_negative_values(client):
     assert missing.status_code == 422
     negative = client.post("/api/financials/import", headers=auth(token), files={"file": ("bad.csv", b"department,category,period,budget,actual\nOps,Travel,Q1,-1,10\n", "text/csv")})
     assert negative.status_code == 422
+    negative_revenue = client.post("/api/financials/import", headers=auth(token), files={"file": ("bad.csv", b"department,category,period,budget,actual,revenue\nOps,Travel,Q1,1,1,-1\n", "text/csv")})
+    assert negative_revenue.status_code == 422
+
+
+def test_import_accepts_xlsx_and_enforces_empty_and_size_limits(client):
+    from app.main import MAX_UPLOAD_MB
+
+    token, _ = bootstrap(client)
+    workbook = BytesIO()
+    pd.DataFrame([{
+        "department": "Operations", "category": "Cloud",
+        "period": "2025-Q1", "budget": 100, "actual": 125,
+    }]).to_excel(workbook, index=False)
+    imported = client.post(
+        "/api/financials/import",
+        headers=auth(token),
+        files={"file": ("finance.xlsx", workbook.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert imported.status_code == 200
+    assert imported.json()["records"] == 1
+    assert imported.json()["summary"]["budget"] == 100
+    assert imported.json()["summary"]["actual"] == 125
+
+    empty = client.post(
+        "/api/financials/import",
+        headers=auth(token),
+        files={"file": ("empty.csv", b"", "text/csv")},
+    )
+    assert empty.status_code == 400
+
+    oversized = client.post(
+        "/api/financials/import",
+        headers=auth(token),
+        files={"file": ("oversized.csv", b"x" * (MAX_UPLOAD_MB * 1024 * 1024 + 1), "text/csv")},
+    )
+    assert oversized.status_code == 413
+
+
+def test_financial_forecast_and_backtest_sort_imported_periods(client):
+    token, _ = bootstrap(client)
+    csv_data = (
+        b"department,category,period,budget,actual\n"
+        b"Ops,Cloud,2025-Q2,120,120\n"
+        b"Ops,Cloud,2024-Q4,100,100\n"
+        b"Ops,Cloud,2025-Q3,130,130\n"
+        b"Ops,Cloud,2025-Q1,110,110\n"
+    )
+    imported = client.post(
+        "/api/financials/import",
+        headers=auth(token),
+        files={"file": ("out-of-order.csv", csv_data, "text/csv")},
+    )
+    assert imported.status_code == 200
+
+    forecast = client.get("/api/forecast?periods=2", headers=auth(token)).json()
+    assert [item["period"] for item in forecast["history"]] == [
+        "2024-Q4", "2025-Q1", "2025-Q2", "2025-Q3",
+    ]
+    assert [item["value"] for item in forecast["forecast"]] == [140.0, 150.0]
+
+    backtest = client.post("/api/ml/forecast/run?periods=2", headers=auth(token)).json()
+    assert backtest["evaluation"]["validation_periods"] == ["2025-Q3"]
+    assert backtest["evaluation"]["mae"] == 0
 
 
 def test_forecast_scenario_and_report(client):
@@ -57,6 +124,18 @@ def test_forecast_scenario_and_report(client):
     report = client.get("/api/reports/excel", headers=headers)
     assert report.status_code == 200
     assert report.headers["content-type"].startswith("application/vnd.openxmlformats-officedocument")
+    from openpyxl import load_workbook
+    workbook = load_workbook(BytesIO(report.content), data_only=True)
+    assert workbook.sheetnames == ["Executive Summary", "Department Variance", "Source Data"]
+    summary_sheet = workbook["Executive Summary"]
+    summary_values = dict(zip(
+        (cell.value for cell in summary_sheet[1]),
+        (cell.value for cell in summary_sheet[2]),
+    ))
+    assert summary_values["budget"] == 876000.0
+    assert summary_values["actual"] == 922500.0
+    assert summary_values["variance"] == 46500.0
+    assert workbook["Source Data"].max_row == 17
 
 
 def test_scenario_rejects_invalid_range(client):

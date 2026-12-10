@@ -18,6 +18,41 @@ def test_bootstrap_is_one_time_and_creates_admin(client):
     assert client.get("/api/auth/me", headers=auth(token)).json()["email"] == "admin@example.com"
 
 
+def test_registration_rejects_duplicate_workspace_email(client):
+    bootstrap(client)
+    duplicate = client.post("/api/auth/register", json={
+        "email": "ADMIN@example.com", "full_name": "Duplicate Admin",
+        "password": "Duplicate-Admin-Password-123!",
+    })
+    assert duplicate.status_code == 409
+    assert sent_otp_messages == []
+
+
+def test_invalid_and_expired_tokens_are_rejected(client, monkeypatch):
+    from app import security
+
+    token, _ = bootstrap(client)
+    assert client.get("/api/auth/me", headers=auth("not-a-jwt")).status_code == 401
+    assert client.get("/api/auth/me", headers=auth(token)).status_code == 200
+
+    monkeypatch.setattr(security, "JWT_EXPIRE_MINUTES", -1)
+    expired_token, _, _ = security.create_access_token(1)
+    assert client.get("/api/auth/me", headers=auth(expired_token)).status_code == 401
+
+
+def test_login_rate_limit_is_enforced_per_client_ip(client):
+    from app import main
+
+    main._login_attempts.clear()
+    payload = {"email": "unknown@example.com", "password": "incorrect"}
+    for _ in range(10):
+        response = client.post("/api/auth/login", json=payload)
+        assert response.status_code == 401
+    limited = client.post("/api/auth/login", json=payload)
+    assert limited.status_code == 429
+    main._login_attempts.clear()
+
+
 def test_auth_required_for_financial_data(client):
     response = client.get("/api/financials/summary")
     assert response.status_code == 401
@@ -184,3 +219,108 @@ def test_otp_rejects_wrong_codes_and_resend_cooldown(client):
     assert wrong.status_code == 400
     resend = client.post("/api/auth/otp/resend", json={"challenge_id": challenge_id})
     assert resend.status_code == 429
+
+
+def test_otp_expiration_and_attempt_limit(client):
+    from datetime import datetime, timedelta, timezone
+    from app.database import SessionLocal
+    from app.models import OTPChallenge
+
+    started = client.post("/api/auth/register", json={
+        "email": "expired@example.com", "full_name": "Expired User",
+        "password": "Expired-User-Password-123!",
+    })
+    expired_id = started.json()["challenge_id"]
+    with SessionLocal() as db:
+        challenge = db.get(OTPChallenge, expired_id)
+        challenge.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        db.commit()
+    expired = client.post("/api/auth/otp/verify", json={
+        "challenge_id": expired_id, "code": sent_otp_messages.pop()[1],
+    })
+    assert expired.status_code == 400
+    assert "expired" in expired.json()["detail"].lower()
+
+    started = client.post("/api/auth/register", json={
+        "email": "attempts@example.com", "full_name": "Attempt User",
+        "password": "Attempt-User-Password-123!",
+    })
+    challenge_id = started.json()["challenge_id"]
+    actual_code = sent_otp_messages.pop()[1]
+    wrong_code = "000000" if actual_code != "000000" else "000001"
+    for _ in range(5):
+        response = client.post("/api/auth/otp/verify", json={
+            "challenge_id": challenge_id, "code": wrong_code,
+        })
+        assert response.status_code == 400
+    blocked = client.post("/api/auth/otp/verify", json={
+        "challenge_id": challenge_id, "code": actual_code,
+    })
+    assert blocked.status_code == 400
+
+
+def test_resending_otp_invalidates_the_previous_code(client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app import main
+    from app.database import SessionLocal
+    from app.models import OTPChallenge
+
+    started = client.post("/api/auth/register", json={
+        "email": "resend@example.com", "full_name": "Resend User",
+        "password": "Resend-User-Password-123!",
+    })
+    challenge_id = started.json()["challenge_id"]
+    previous_code = sent_otp_messages.pop()[1]
+    monkeypatch.setattr(
+        main.secrets,
+        "randbelow",
+        lambda _limit: (int(previous_code) + 1) % 1_000_000,
+    )
+    with SessionLocal() as db:
+        challenge = db.get(OTPChallenge, challenge_id)
+        challenge.last_sent_at = datetime.now(timezone.utc) - timedelta(seconds=61)
+        db.commit()
+
+    resent = client.post("/api/auth/otp/resend", json={"challenge_id": challenge_id})
+    assert resent.status_code == 200
+    new_code = sent_otp_messages.pop()[1]
+    assert new_code != previous_code
+
+    old_code = client.post("/api/auth/otp/verify", json={
+        "challenge_id": challenge_id, "code": previous_code,
+    })
+    assert old_code.status_code == 400
+    verified = client.post("/api/auth/otp/verify", json={
+        "challenge_id": challenge_id, "code": new_code,
+    })
+    assert verified.status_code == 200
+
+
+def test_email_delivery_failure_does_not_create_challenge_or_session(client, monkeypatch):
+    from sqlalchemy import func, select
+    from app import main
+    from app.database import SessionLocal
+    from app.email_otp import EmailDeliveryError
+    from app.models import AuthSession, OTPChallenge, User
+
+    bootstrap(client)
+
+    def fail_delivery(*_args):
+        raise EmailDeliveryError("Gmail could not send the verification email.")
+
+    monkeypatch.setattr(main, "send_otp_email", fail_delivery)
+
+    registration = client.post("/api/auth/register", json={
+        "email": "delivery-failure@example.com", "full_name": "Delivery Failure",
+        "password": "Delivery-Failure-Password-123!",
+    })
+    login = client.post("/api/auth/login", json={
+        "email": "admin@example.com", "password": "Strong-Admin-Password-123!",
+    })
+    assert registration.status_code == 503
+    assert login.status_code == 503
+
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count(User.id))) == 1
+        assert db.scalar(select(func.count(OTPChallenge.id))) == 0
+        assert db.scalar(select(func.count(AuthSession.id))) == 1

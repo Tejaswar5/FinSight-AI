@@ -32,6 +32,8 @@ def normalize_financials(df: pd.DataFrame) -> pd.DataFrame:
         parsed = pd.to_numeric(raw, errors="coerce")
         if (raw.notna() & parsed.isna()).any() or not np.isfinite(parsed.dropna().to_numpy(dtype=float)).all():
             raise ValueError("Column 'revenue' contains invalid numeric values.")
+        if (parsed.dropna() < 0).any():
+            raise ValueError("Column 'revenue' cannot contain negative values.")
         frame["revenue"] = parsed.fillna(0.0).astype(float)
     for column in ("department", "category", "period"):
         frame[column] = frame[column].fillna("Unknown").astype(str).str.strip().replace("", "Unknown")

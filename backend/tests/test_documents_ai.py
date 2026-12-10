@@ -23,8 +23,30 @@ def test_document_ingest_and_search(client):
     assert found.json()["results"][0]["source"] == "travel-policy.txt"
 
 
-def test_document_search_is_org_scoped_and_requires_premium(client):
+def test_document_search_is_org_scoped_and_requires_premium(client, monkeypatch):
+    from app.database import SessionLocal
+    from app.models import Document, Organization
+    from app.ml import hybrid_rag
+
     admin_token, _ = bootstrap(client)
+    with SessionLocal() as db:
+        other = Organization(name="Isolated Documents", slug="isolated-documents")
+        db.add(other)
+        db.flush()
+        db.add(Document(
+            organization_id=other.id, uploaded_by=None, filename="private.txt",
+            content_type="text/plain", text_content="restricted-acquisition-phrase",
+        ))
+        db.commit()
+    monkeypatch.setattr(hybrid_rag, "create_vector_store", lambda: None)
+    assert client.get("/api/documents", headers=auth(admin_token)).json() == []
+    search = client.get(
+        "/api/documents/search?q=restricted-acquisition-phrase",
+        headers=auth(admin_token),
+    )
+    assert search.status_code == 200
+    assert search.json()["results"] == []
+
     standard = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "basic@example.com", "full_name": "Basic User",
         "password": "Basic-User-Password-123!", "role": "user", "plan": "standard",

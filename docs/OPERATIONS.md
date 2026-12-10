@@ -32,7 +32,25 @@ The scheduler runs one job per interval, requires six distinct periods for drift
 
 ## Backup
 
-Stop the API process before making a consistent file copy of `backend/data/finsight.db`. Back up the model and vector directories as needed. Preserve the project `.env` securely because it contains the JWT signing secret. Do not put `.env` in a public archive.
+The SQLite database contains workspace accounts, financial records, document text, sessions and audit history. Store backups in a private location with access controls; never include `.env` in a public archive.
+
+For Docker Compose, run this from the project root. It stops only the API while copying the database and upload directory, then starts the API again even if copying fails. The backup is placed outside the project so it cannot be committed accidentally:
+
+```powershell
+$backup = Join-Path $env:USERPROFILE ("FinSight-backups\FinSight-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+New-Item -ItemType Directory -Path $backup -Force | Out-Null
+docker compose stop backend
+if ($LASTEXITCODE -ne 0) { throw "Could not stop the backend; no backup was copied." }
+try {
+    Copy-Item -LiteralPath .\backend\data\finsight.db -Destination $backup
+    Copy-Item -LiteralPath .\backend\uploads -Destination (Join-Path $backup "uploads") -Recurse
+} finally {
+    docker compose start backend
+    if ($LASTEXITCODE -ne 0) { Write-Warning "The backup copy finished, but the backend did not restart. Check docker compose ps." }
+}
+```
+
+For a local, non-Docker API, stop the Uvicorn process before copying those same paths. Back up `backend/data/models`, `backend/data/vector_store` and `backend/data/ml_tracking` separately when retaining trained models, embeddings or tracking history. Keep a database backup and its corresponding model/index backups together.
 
 ## Reset demo workspace
 

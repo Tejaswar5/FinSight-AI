@@ -46,6 +46,7 @@ from .finance import (
     variance_table,
 )
 from .forecasting import (
+    aggregate_periods,
     forecast_series,
     scenario_analysis,
     train_forecast_model,
@@ -1164,13 +1165,7 @@ def forecast(
             detail=f"The dataset has no usable {metric} values.",
         )
 
-    history = (
-        frame.groupby("period", sort=False)[metric]
-        .sum(min_count=1)
-        .dropna()
-        .reset_index()
-        .to_dict(orient="records")
-    )
+    history = aggregate_periods(frame, metric).to_dict(orient="records")
 
     return {
         "metric": metric,

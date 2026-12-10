@@ -2,6 +2,9 @@
 
 A local-first financial planning and intelligence workspace built on the uploaded `FinSight-AI-main` source. This release retains the existing finance analytics, authentication, organization-scoped persistence, document workflows, reports and React UI, and adds an optional advanced AI/ML stack with financial transformers, hybrid RAG, multi-agent orchestration, model tracking, drift monitoring, retraining and GPU/CPU runtime support.
 
+Unreleased maintenance changes and release gates are tracked in [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md).
+Latest local verification results and remaining release blockers are recorded in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+
 ## Storage-conscious design
 
 The default setup is deliberately lightweight. It does **not** install PyTorch, TensorFlow, Hugging Face models, Sentence Transformers, ChromaDB, FAISS, LangChain, LangGraph, MLflow, Evidently, PostgreSQL, Redis, Celery, or local model weights. The application uses:
@@ -129,6 +132,8 @@ Open <http://localhost:3000>. Compose starts only the backend and frontend. SQLi
 ```powershell
 docker compose down
 ```
+
+For a consistent PowerShell backup of SQLite and uploads, follow [docs/OPERATIONS.md#backup](docs/OPERATIONS.md#backup).
 
 To inspect service logs:
 

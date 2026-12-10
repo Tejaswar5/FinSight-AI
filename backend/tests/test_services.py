@@ -94,6 +94,31 @@ def test_import_rejects_mixed_reporting_currencies():
         normalize_financials(data)
 
 
+def test_import_rejects_negative_revenue():
+    data = frame()
+    data["revenue"] = [100, -1, 200]
+    with pytest.raises(ValueError, match="revenue.*negative"):
+        normalize_financials(data)
+
+
+def test_forecasts_and_backtests_order_periods_chronologically():
+    unsorted = pd.DataFrame([
+        {"period": "2025-Q2", "actual": 120},
+        {"period": "2024-Q4", "actual": 100},
+        {"period": "2025-Q3", "actual": 130},
+        {"period": "2025-Q1", "actual": 110},
+    ])
+    ordered = unsorted.iloc[[1, 3, 0, 2]].reset_index(drop=True)
+
+    assert forecast_series(unsorted, periods=2) == forecast_series(ordered, periods=2)
+    result = train_forecast_model(unsorted, periods=2)
+    assert [row["period"] for row in result["history"]] == [
+        "2024-Q4", "2025-Q1", "2025-Q2", "2025-Q3",
+    ]
+    assert result["evaluation"]["validation_periods"] == ["2025-Q3"]
+    assert [point["value"] for point in result["forecast"]] == [140.0, 150.0]
+
+
 def test_excel_report_escapes_formula_injection_strings():
     from app.reports import _safe_for_excel
 
