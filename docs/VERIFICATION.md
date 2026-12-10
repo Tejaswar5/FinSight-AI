@@ -41,11 +41,11 @@ The account owner must verify the active Google App Password/account policy in G
 
 ## CI and pull request
 
-GitHub Actions run `48294570926` completed successfully for remote head `f0dced0`: backend tests/security checks and frontend build/audit passed; Docker publish was skipped for the pull-request event. This does **not** validate the uncommitted local maintenance changes.
+GitHub Actions run `48576005517` completed successfully for commit `6dd56f8`: backend tests/security checks and frontend build/audit passed. The Docker image job was skipped for the pull-request event, so registry publishing was not tested.
 
 The latest `main` push workflow (`48274835821`, commit `916b4d2`) passed backend tests/security and the frontend build/audit, but its Docker image job failed while pushing `ghcr.io/tejaswar5/finsight-frontend` with `permission_denied: write_package`. The workflow already grants `packages: write`; the package's GitHub Actions access must authorize this repository before main-branch publishing can succeed. Local Docker image builds passed, but that does not verify registry publishing.
 
-Pull request [Tejaswar5/FinSight-AI#13](https://github.com/Tejaswar5/FinSight-AI/pull/13) was open and in draft when inspected; the supplied checkout's `origin` points to that repository and its branch matched the PR head. No merge or change to `main` was performed.
+Pull request [Tejaswar5/FinSight-AI#13](https://github.com/Tejaswar5/FinSight-AI/pull/13) remains open and in draft, with feature commit `6dd56f8` at its head. No merge or change to `main` was performed.
 
 ## Security and production readiness
 
