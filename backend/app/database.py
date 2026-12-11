@@ -23,28 +23,39 @@ engine = create_engine(DATABASE_URL, **_engine_options(DATABASE_URL))
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 
-def migrate_recovery_email_schema(target_engine=engine) -> None:
-    """Apply additive recovery-email columns to databases created before this feature."""
+def migrate_super_admin_index(target_engine=engine) -> None:
+    """Enforce at most one active administrator without changing account data."""
     inspector = inspect(target_engine)
     if not inspector.has_table("users"):
         return
 
-    columns = {column["name"] for column in inspector.get_columns("users")}
-    statements = []
-    if "recovery_email" not in columns:
-        statements.append(
-            "ALTER TABLE users ADD COLUMN recovery_email VARCHAR(320)"
-        )
-    if "recovery_email_verified" not in columns:
-        statements.append(
-            "ALTER TABLE users ADD COLUMN recovery_email_verified "
-            "BOOLEAN NOT NULL DEFAULT FALSE"
+    if target_engine.dialect.name != "sqlite":
+        return
+
+    with target_engine.connect() as connection:
+        duplicate = connection.execute(
+            text(
+                "SELECT organization_id FROM users "
+                "WHERE role = 'admin' AND is_active = 1 "
+                "GROUP BY organization_id HAVING COUNT(*) > 1 LIMIT 1"
+            )
+        ).first()
+
+    if duplicate is not None:
+        raise RuntimeError(
+            "Multiple active administrators exist in a workspace. "
+            "Resolve the administrator accounts before starting the API."
         )
 
-    if statements:
-        with target_engine.begin() as connection:
-            for statement in statements:
-                connection.execute(text(statement))
+    with target_engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "uq_users_one_active_admin_per_org "
+                "ON users (organization_id) "
+                "WHERE role = 'admin' AND is_active = 1"
+            )
+        )
 
 
 if DATABASE_URL.startswith("sqlite"):

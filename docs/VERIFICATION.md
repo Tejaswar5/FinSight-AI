@@ -1,56 +1,33 @@
-# Build and verification report — FinSight AI Enterprise 3.1.0
+# Verification report
 
-Verification performed on 2026-12-10 against the supplied checkout on `feature/gmail-email-otp-auth`. Local test/build results cover the maintenance changes in this checkout; GitHub results below refer only to remote commits identified in the CI section.
-
-## Passed checks
+## Current authentication change set
 
 | Check | Result |
 |---|---|
-| Python compilation | Passed with Python 3.12.10 (`compileall`) |
-| Backend tests and coverage | **69 passed**, 83.71% coverage; 70% CI threshold met |
+| Full backend suite | **78 passed, 1 skipped** on Python 3.12 using isolated test dependencies |
+| Focused authentication and recovery tests | **31 passed** |
 | Frontend production build | Passed with Vite 8.4.1 |
-| Frontend dependency audit | `npm audit --audit-level=high`: 0 vulnerabilities |
-| Compose configuration | `docker compose config --quiet`: passed |
-| Docker image builds | Backend and frontend images built successfully |
-| Running services | Backend and frontend healthy after recreation |
-| Backend and SQLite health | `GET /health`: HTTP 200, database `ok` |
-| Frontend/reverse proxy | `/health` and `/api/auth/bootstrap-status`: HTTP 200 |
-| Browser smoke check | OTP login UI served; no browser console errors; no horizontal overflow at 1280, 768 or 390 px |
-| Persistent paths | `backend/data/finsight.db` and `backend/uploads` remained present through container recreation |
-| Workspace persistence | First-administrator bootstrap remained complete after container recreation |
-| Recent backend logs | No credential/debug markers or error/traceback lines in the inspected tail |
+| Docker Compose configuration | `docker compose config --quiet`: passed |
+| Python syntax checks | Pylance found no syntax errors in the changed backend source and test files |
+| Recovery function call sites | Pylance reports all three call sites compatible |
+| Authentication integration | Immediate registration activation, username/email normalization and login, authorization boundaries, password recovery, account preservation, session revocation and no-SMTP behavior are covered by tests |
+| Recovery CLI | Tests verify identifier/password recovery in place, existing admin ID/workspace/role preservation, inactive-admin preservation, hash-free listing, and typed confirmation |
 
-The backend run emitted 13 non-failing warnings from optional Evidently/Litestar/SciPy dependencies.
+Pytest emitted one non-failing Starlette deprecation warning about its `httpx` test client integration. One existing optional-dependency test was skipped.
 
-## Feature evidence and limits
+## Scope and limitations
 
-- Authentication lifecycle, all-member product access, administrator-only account controls, session revocation, OTP expiry, attempt limits, resend invalidation and SMTP failure behavior are tested with isolated SQLite and mocked SMTP. No credentials or real OTPs are used in automated tests.
-- Financial dashboard totals, replacement imports, CSV/XLSX validation, size and empty-file handling, scenario calculations, chronological forecasting/backtesting and workbook sheet/totals are covered by tests. Negative revenue validation and period ordering were fixed with regression tests.
-- Financial record and document search organization scoping are tested. TXT document ingestion/lexical retrieval and deterministic copilot responses are tested; real PDF/Markdown upload and optional semantic model retrieval were not manually exercised.
-- Hosted LLM provider selection is covered with mocks. No live Groq/OpenAI request was made.
-- PyTorch 2.15.0+cpu training and saved-artifact inference passed in the Python 3.12 test environment. CUDA was unavailable. The test data is a small synthetic series and does not establish forecasting reliability.
-- PSI/drift, promotion safety, scheduler job isolation and MLflow fallback behavior have automated coverage. In the running Compose backend, all optional ML packages (PyTorch, TensorFlow, Transformers, Sentence Transformers, ChromaDB, FAISS, LangChain, LangGraph, MLflow, Evidently and APScheduler) are absent; advanced package-backed paths and model downloads are therefore not active there. Scheduled retraining is disabled.
+- Tests use isolated in-memory SQLite. The installed application database, user records, financial data, uploads, Docker volumes, and running services were not accessed or modified. `.env` was not modified or disclosed.
+- No new user-table schema migration was added: username identifiers reuse the existing unique `users.email` column. The existing additive recovery-table and one-active-admin index migrations were not run against the live database.
+- Docker Compose was parsed only. Docker images were not rebuilt, services were not restarted, and no browser-driven end-to-end session was performed.
+- A production deployment was not attempted or approved. Public production use still requires durable rate limiting, HTTPS/proxy configuration, managed backups and restore testing, and independent security review.
 
-## Gmail OTP integration status
+## Security behavior covered
 
-The backend container loaded SMTP host `smtp.gmail.com`, port `587`, configured user and sender matched, and the configured password length was 16 characters. Length alone cannot establish that the value is a valid Google App Password.
+- After workspace bootstrap, public registration creates an active ordinary user immediately. Registration cannot set a role, and email and username identifiers are normalized. The login endpoint accepts the new `identifier` field and remains compatible with existing email-based request payloads.
+- User-management APIs reject role assignment. Ordinary users cannot access administrator endpoints; administrators cannot create or promote another administrator, and the final active administrator cannot be deactivated.
+- User recovery credentials are generated randomly, stored as keyed HMAC digests, expire after 15 minutes, are single-use, invalidate the previous unused credential, and enforce failed-attempt and request limits. Completion requires a new password and revokes existing sessions.
+- The local super-administrator utility has no public endpoint, lists IDs and login identifiers without password hashes, requires explicit typed confirmation, changes credentials on the existing user record, preserves its workspace/role/ID, revokes prior sessions, and writes a credential-free audit event.
+- No authentication route or configuration requires SMTP, an email provider, or OTP delivery. The live database and its records were not modified.
 
-One non-debug protocol diagnostic returned EHLO `250`, STARTTLS `220`, post-TLS EHLO `250`, and advertised AUTH mechanisms `LOGIN`, `PLAIN`, `XOAUTH2`, `PLAIN-CLIENTTOKEN`, `OAUTHBEARER` and `XOAUTH`. The server closed the connection during AUTH without returning an SMTP rejection code. The application code was not changed because diagnostics did not demonstrate an SMTP sequence defect. **Authentication and real mailbox delivery remain unverified.** No real email, registration OTP or OTP login was completed.
-
-The account owner must verify the active Google App Password/account policy in Google Account settings and update the private local `.env` only if needed; do not share the value. Then restart the backend and test delivery to an accessible mailbox. SMTP protocol debug logging remains disabled.
-
-## CI and pull request
-
-GitHub Actions run `48576005517` completed successfully for commit `6dd56f8`: backend tests/security checks and frontend build/audit passed. The Docker image job was skipped for the pull-request event, so registry publishing was not tested.
-
-The latest `main` push workflow (`48274835821`, commit `916b4d2`) passed backend tests/security and the frontend build/audit, but its Docker image job failed while pushing `ghcr.io/tejaswar5/finsight-frontend` with `permission_denied: write_package`. The workflow already grants `packages: write`; the package's GitHub Actions access must authorize this repository before main-branch publishing can succeed. Local Docker image builds passed, but that does not verify registry publishing.
-
-Pull request [Tejaswar5/FinSight-AI#13](https://github.com/Tejaswar5/FinSight-AI/pull/13) remains open and in draft. The later change to this verification document is documentation-only; no merge or change to `main` was performed.
-
-## Security and production readiness
-
-No confirmed exploitable vulnerability was identified in the focused source review. Passwords use Argon2; JWTs are checked against server-side sessions; OTPs are short-lived, single-use keyed hashes; API authorization and organization-scoped data queries are server-side; uploads have extension/size/path checks; SQLAlchemy uses parameterized queries; CORS is allow-listed; report strings are escaped for Excel formulas. `.env` remains ignored and was not read or printed.
-
-The in-memory login throttle is not durable across workers and sees the reverse-proxy connection address in this Compose topology. The present SQLite, single-host Compose setup is for local/demo use, not public/high-availability production. Production work remains: Alembic migrations, managed PostgreSQL, automated encrypted backups and restore testing, HTTPS/production proxy, external secret management, durable rate limiting, monitoring/alerting, retention policy, tenant provisioning, SSO/additional MFA, independent security review, and deployment/rollback procedures.
-
-The local/demo release is **not acceptance-complete** until Gmail AUTH and real OTP delivery succeed. Public production deployment is not ready. See [OPERATIONS.md](OPERATIONS.md) for safe local backup and operating instructions.
+See [ACCESS_CONTROL.md](ACCESS_CONTROL.md) and [OPERATIONS.md](OPERATIONS.md) for authentication and recovery procedures.

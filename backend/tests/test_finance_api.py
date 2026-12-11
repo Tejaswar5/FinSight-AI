@@ -2,7 +2,7 @@ from io import BytesIO
 
 import pandas as pd
 
-from conftest import auth, bootstrap, verified_login
+from conftest import auth, bootstrap, sign_in
 
 
 def test_dashboard_summary_and_anomalies(client):
@@ -33,9 +33,9 @@ def test_workspace_user_can_replace_shared_dataset(client):
     admin_token, _ = bootstrap(client)
     created = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "limited@example.com", "full_name": "Limited User",
-        "password": "Limited-User-Password-123!", "role": "user",
+        "password": "Limited-User-Password-123!",
     }).json()
-    token, _ = verified_login(client, "limited@example.com", "Limited-User-Password-123!")
+    token, _ = sign_in(client, "limited@example.com", "Limited-User-Password-123!")
     response = client.post("/api/financials/import", headers=auth(token), files={"file": ("finance.csv", b"department,category,period,budget,actual\nOps,Travel,Q1,10,11\n", "text/csv")})
     assert response.status_code == 200
     assert response.json()["records"] == 1
@@ -170,9 +170,9 @@ def test_ml_studio_is_available_to_workspace_users(client):
     admin_token, _ = bootstrap(client)
     client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "ml-standard@example.com", "full_name": "ML Standard",
-        "password": "ML-Standard-Password-123!", "role": "user",
+        "password": "ML-Standard-Password-123!",
     })
-    token, _ = verified_login(client, "ml-standard@example.com", "ML-Standard-Password-123!")
+    token, _ = sign_in(client, "ml-standard@example.com", "ML-Standard-Password-123!")
     trained = client.post("/api/ml/forecast/run?metric=actual&periods=3", headers=auth(token))
     assert trained.status_code == 200, trained.text
     assert client.get("/api/ml/anomalies", headers=auth(token)).status_code == 200

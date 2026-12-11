@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from conftest import auth, bootstrap, verified_login
+from conftest import auth, bootstrap, sign_in
 
 
 def _workspace_user_token(client):
@@ -19,10 +19,9 @@ def _workspace_user_token(client):
             "email": "advanced@example.com",
             "full_name": "Advanced User",
             "password": "Advanced-User-Password-123!",
-            "role": "user",
         },
     )
-    token, _ = verified_login(client, "advanced@example.com", "Advanced-User-Password-123!")
+    token, _ = sign_in(client, "advanced@example.com", "Advanced-User-Password-123!")
     return token
 
 
@@ -72,10 +71,9 @@ def test_advanced_api_is_available_to_workspace_users(client):
             "email": "advanced-standard@example.com",
             "full_name": "Standard User",
             "password": "Standard-User-Password-123!",
-            "role": "user",
         },
     )
-    standard_token, _ = verified_login(client, "advanced-standard@example.com", "Standard-User-Password-123!")
+    standard_token, _ = sign_in(client, "advanced-standard@example.com", "Standard-User-Password-123!")
     assert client.get("/api/ml/advanced/status", headers=auth(standard_token)).status_code == 200
     trained = client.post(
         "/api/ml/advanced/retraining/run",

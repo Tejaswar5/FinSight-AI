@@ -1,4 +1,4 @@
-from conftest import auth, bootstrap, verified_login, sent_otp_messages
+from conftest import auth, bootstrap, sign_in
 
 
 def test_bootstrap_is_one_time_and_creates_admin(client):
@@ -18,14 +18,16 @@ def test_bootstrap_is_one_time_and_creates_admin(client):
     assert client.get("/api/auth/me", headers=auth(token)).json()["email"] == "admin@example.com"
 
 
-def test_registration_rejects_duplicate_workspace_email(client):
-    bootstrap(client)
+def test_registration_rejects_duplicate_workspace_identifier(client):
+    admin_token, _ = bootstrap(client)
     duplicate = client.post("/api/auth/register", json={
         "email": "ADMIN@example.com", "full_name": "Duplicate Admin",
         "password": "Duplicate-Admin-Password-123!",
     })
     assert duplicate.status_code == 409
-    assert sent_otp_messages == []
+    users = client.get("/api/admin/users", headers=auth(admin_token)).json()
+    assert len(users) == 1
+    assert users[0]["email"] == "admin@example.com"
 
 
 def test_invalid_and_expired_tokens_are_rejected(client, monkeypatch):
@@ -64,10 +66,10 @@ def test_workspace_user_has_all_features_but_not_admin_controls(client):
     admin_token, _ = bootstrap(client)
     created = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "standard@example.com", "full_name": "Standard User",
-        "password": "Standard-User-Password-123!", "role": "user",
+        "password": "Standard-User-Password-123!",
     })
     assert created.status_code == 201, created.text
-    user_token, _ = verified_login(client, "standard@example.com", "Standard-User-Password-123!")
+    user_token, _ = sign_in(client, "standard@example.com", "Standard-User-Password-123!")
 
     assert client.get("/api/dashboard", headers=auth(user_token)).status_code == 200
     assert client.get("/api/financials/summary", headers=auth(user_token)).status_code == 200
@@ -93,7 +95,6 @@ def test_plan_fields_are_rejected_by_user_management(client):
         "email": "member@example.com",
         "full_name": "Workspace Member",
         "password": "Workspace-Member-Password-123!",
-        "role": "user",
     }
     create_with_plan = client.post(
         "/api/admin/users",
@@ -104,7 +105,7 @@ def test_plan_fields_are_rejected_by_user_management(client):
 
     created = client.post("/api/admin/users", headers=auth(admin_token), json=base)
     assert created.status_code == 201, created.text
-    token, _ = verified_login(client, "member@example.com", "Workspace-Member-Password-123!")
+    token, _ = sign_in(client, "member@example.com", "Workspace-Member-Password-123!")
     assert client.get("/api/forecast", headers=auth(token)).status_code == 200
     update_with_plan = client.patch(
         f"/api/admin/users/{created.json()['id']}",
@@ -112,15 +113,27 @@ def test_plan_fields_are_rejected_by_user_management(client):
         json={"plan": "premium"},
     )
     assert update_with_plan.status_code == 422
+    promote = client.patch(
+        f"/api/admin/users/{created.json()['id']}",
+        headers=auth(admin_token),
+        json={"role": "admin"},
+    )
+    assert promote.status_code == 422
+    create_super_admin = client.post(
+        "/api/admin/users",
+        headers=auth(admin_token),
+        json={**base, "email": "second-admin@example.com", "role": "admin"},
+    )
+    assert create_super_admin.status_code == 422
 
 
 def test_inactive_user_cannot_continue_using_existing_token(client):
     admin_token, _ = bootstrap(client)
     created = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "pause@example.com", "full_name": "Paused User",
-        "password": "Paused-User-Password-123!", "role": "user",
+        "password": "Paused-User-Password-123!",
     }).json()
-    user_token, _ = verified_login(client, "pause@example.com", "Paused-User-Password-123!")
+    user_token, _ = sign_in(client, "pause@example.com", "Paused-User-Password-123!")
     changed = client.patch(f"/api/admin/users/{created['id']}", headers=auth(admin_token), json={"is_active": False})
     assert changed.status_code == 200
     assert client.get("/api/auth/me", headers=auth(user_token)).status_code == 401
@@ -133,7 +146,7 @@ def test_admin_cannot_deactivate_self_or_remove_last_admin(client):
     self_update = client.patch(f"/api/admin/users/{user['id']}", headers=auth(token), json={"is_active": False})
     assert self_update.status_code == 400
     demote = client.patch(f"/api/admin/users/{user['id']}", headers=auth(token), json={"role": "user"})
-    assert demote.status_code == 400
+    assert demote.status_code == 422
 
 
 def test_password_change_requires_old_password_and_enforces_strength(client):
@@ -151,7 +164,7 @@ def test_password_change_requires_old_password_and_enforces_strength(client):
     })
     assert good.status_code == 200
     assert client.get("/api/auth/me", headers=auth(token)).status_code == 401
-    assert client.post("/api/auth/login", json={"email": "admin@example.com", "password": "New-Strong-Password-123!"}).status_code == 202
+    assert client.post("/api/auth/login", json={"email": "admin@example.com", "password": "New-Strong-Password-123!"}).status_code == 200
 
 
 def test_logout_revokes_server_side_session(client):
@@ -194,155 +207,111 @@ def test_production_bootstrap_requires_one_time_setup_key(client, monkeypatch):
 
 
 
-def test_public_registration_requires_email_otp_before_account_creation(client):
-    started = client.post("/api/auth/register", json={
-        "email": "new-user@example.com", "full_name": "New User",
+def test_registration_activates_immediately_and_username_login_works(client):
+    admin_token, _ = bootstrap(client)
+    payload = {
+        "identifier": "New.User_01",
+        "password": "New-User-Password-123!",
+    }
+    registered = client.post("/api/auth/register", json=payload)
+    assert registered.status_code == 201
+    assert registered.json()["user"]["identifier"] == "new.user_01"
+    assert registered.json()["user"]["username"] == "new.user_01"
+    assert registered.json()["user"]["email"] is None
+    assert registered.json()["user"]["is_active"] is True
+    assert registered.json()["user"]["role"] == "user"
+    assert "access_token" not in registered.json()
+
+    login = client.post("/api/auth/login", json={
+        "identifier": "NEW.USER_01",
+        "password": payload["password"],
+    })
+    assert login.status_code == 200
+    assert login.json()["user"]["id"] == registered.json()["user"]["id"]
+    assert login.json()["user"]["role"] == "user"
+
+    duplicate = client.post("/api/auth/register", json=payload)
+    assert duplicate.status_code == 409
+
+    users = client.get("/api/admin/users", headers=auth(admin_token)).json()
+    registered_user = next(item for item in users if item["identifier"] == "new.user_01")
+    assert registered_user["is_active"] is True
+    assert registered_user["role"] == "user"
+
+
+def test_registration_without_a_bootstrapped_workspace_is_rejected(client):
+    response = client.post("/api/auth/register", json={
+        "identifier": "new.user",
         "password": "New-User-Password-123!",
     })
-    assert started.status_code == 202, started.text
-    challenge_id = started.json()["challenge_id"]
-    assert client.get("/api/auth/bootstrap-status").json()["needs_admin_setup"] is True
-    recipient, code, purpose = sent_otp_messages.pop()
-    assert recipient == "new-user@example.com" and purpose == "register"
-
-    verified = client.post("/api/auth/otp/verify", json={"challenge_id": challenge_id, "code": code})
-    assert verified.status_code == 200, verified.text
-    assert verified.json()["user"]["role"] == "user"
-    assert client.get("/api/auth/bootstrap-status").json()["needs_admin_setup"] is False
-    assert client.get("/api/auth/me", headers=auth(verified.json()["access_token"])).status_code == 200
+    assert response.status_code == 503
+    token, admin = bootstrap(client)
+    assert admin["role"] == "admin"
+    assert client.get("/api/auth/me", headers=auth(token)).status_code == 200
 
 
-def test_login_otp_is_single_use_and_password_alone_does_not_issue_token(client):
+def test_registration_accepts_email_and_legacy_email_payloads(client):
     bootstrap(client)
-    started = client.post("/api/auth/login", json={
-        "email": "admin@example.com", "password": "Strong-Admin-Password-123!",
+    registered = client.post("/api/auth/register", json={
+        "email": "New.Member@example.com",
+        "full_name": "New Member",
+        "password": "New-Member-Password-123!",
     })
-    assert started.status_code == 202
-    recipient, code, purpose = sent_otp_messages.pop()
-    assert recipient == "admin@example.com" and purpose == "login"
-    challenge_id = started.json()["challenge_id"]
-    verified = client.post("/api/auth/otp/verify", json={"challenge_id": challenge_id, "code": code})
-    assert verified.status_code == 200
-    assert verified.json()["access_token"]
-    replay = client.post("/api/auth/otp/verify", json={"challenge_id": challenge_id, "code": code})
-    assert replay.status_code == 400
+    assert registered.status_code == 201
+    assert registered.json()["user"]["identifier"] == "new.member@example.com"
+    assert registered.json()["user"]["email"] == "new.member@example.com"
+    assert sign_in(
+        client,
+        "new.member@example.com",
+        "New-Member-Password-123!",
+    )[1]["is_active"] is True
 
 
-def test_otp_rejects_wrong_codes_and_resend_cooldown(client):
-    started = client.post("/api/auth/register", json={
-        "email": "otp@example.com", "full_name": "OTP User",
-        "password": "OTP-User-Password-123!",
+def test_login_rejects_conflicting_identifiers(client):
+    bootstrap(client)
+    response = client.post("/api/auth/login", json={
+        "identifier": "admin@example.com",
+        "email": "other@example.com",
+        "password": "Strong-Admin-Password-123!",
     })
-    assert started.status_code == 202
-    challenge_id = started.json()["challenge_id"]
-    _, actual_code, _ = sent_otp_messages.pop()
-    wrong_code = "000000" if actual_code != "000000" else "000001"
-    wrong = client.post("/api/auth/otp/verify", json={"challenge_id": challenge_id, "code": wrong_code})
-    assert wrong.status_code == 400
-    resend = client.post("/api/auth/otp/resend", json={"challenge_id": challenge_id})
-    assert resend.status_code == 429
+    assert response.status_code == 422
 
 
-def test_otp_expiration_and_attempt_limit(client):
-    from datetime import datetime, timedelta, timezone
-    from app.database import SessionLocal
-    from app.models import OTPChallenge
-
-    started = client.post("/api/auth/register", json={
-        "email": "expired@example.com", "full_name": "Expired User",
-        "password": "Expired-User-Password-123!",
-    })
-    expired_id = started.json()["challenge_id"]
-    with SessionLocal() as db:
-        challenge = db.get(OTPChallenge, expired_id)
-        challenge.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
-        db.commit()
-    expired = client.post("/api/auth/otp/verify", json={
-        "challenge_id": expired_id, "code": sent_otp_messages.pop()[1],
-    })
-    assert expired.status_code == 400
-    assert "expired" in expired.json()["detail"].lower()
-
-    started = client.post("/api/auth/register", json={
-        "email": "attempts@example.com", "full_name": "Attempt User",
-        "password": "Attempt-User-Password-123!",
-    })
-    challenge_id = started.json()["challenge_id"]
-    actual_code = sent_otp_messages.pop()[1]
-    wrong_code = "000000" if actual_code != "000000" else "000001"
-    for _ in range(5):
-        response = client.post("/api/auth/otp/verify", json={
-            "challenge_id": challenge_id, "code": wrong_code,
-        })
-        assert response.status_code == 400
-    blocked = client.post("/api/auth/otp/verify", json={
-        "challenge_id": challenge_id, "code": actual_code,
-    })
-    assert blocked.status_code == 400
+def test_password_help_is_generic_and_rate_limited(client):
+    known = client.post("/api/auth/password/forgot", json={"email": "admin@example.com"})
+    unknown = client.post("/api/auth/password/forgot", json={"email": "unknown@example.com"})
+    assert known.status_code == 202
+    assert unknown.status_code == known.status_code
+    assert unknown.json() == known.json()
+    for _ in range(18):
+        response = client.post("/api/auth/password/forgot", json={"email": "other@example.com"})
+        assert response.status_code == 202
+    limited = client.post("/api/auth/password/forgot", json={"email": "admin@example.com"})
+    assert limited.status_code == 429
 
 
-def test_resending_otp_invalidates_the_previous_code(client, monkeypatch):
-    from datetime import datetime, timedelta, timezone
+def test_password_login_and_registration_have_no_smtp_or_otp_dependency(client):
     from app import main
-    from app.database import SessionLocal
-    from app.models import OTPChallenge
+    from app import config
 
-    started = client.post("/api/auth/register", json={
-        "email": "resend@example.com", "full_name": "Resend User",
-        "password": "Resend-User-Password-123!",
-    })
-    challenge_id = started.json()["challenge_id"]
-    previous_code = sent_otp_messages.pop()[1]
-    monkeypatch.setattr(
-        main.secrets,
-        "randbelow",
-        lambda _limit: (int(previous_code) + 1) % 1_000_000,
+    assert not any(name.startswith("SMTP_") for name in vars(config))
+    auth_paths = {
+        route.path
+        for route in main.app.routes
+        if route.path.startswith("/api/auth/")
+    }
+    assert not any(
+        marker in path
+        for path in auth_paths
+        for marker in ("/otp", "email/forgot", "recovery-email")
     )
-    with SessionLocal() as db:
-        challenge = db.get(OTPChallenge, challenge_id)
-        challenge.last_sent_at = datetime.now(timezone.utc) - timedelta(seconds=61)
-        db.commit()
-
-    resent = client.post("/api/auth/otp/resend", json={"challenge_id": challenge_id})
-    assert resent.status_code == 200
-    new_code = sent_otp_messages.pop()[1]
-    assert new_code != previous_code
-
-    old_code = client.post("/api/auth/otp/verify", json={
-        "challenge_id": challenge_id, "code": previous_code,
-    })
-    assert old_code.status_code == 400
-    verified = client.post("/api/auth/otp/verify", json={
-        "challenge_id": challenge_id, "code": new_code,
-    })
-    assert verified.status_code == 200
-
-
-def test_email_delivery_failure_does_not_create_challenge_or_session(client, monkeypatch):
-    from sqlalchemy import func, select
-    from app import main
-    from app.database import SessionLocal
-    from app.email_otp import EmailDeliveryError
-    from app.models import AuthSession, OTPChallenge, User
-
-    bootstrap(client)
-
-    def fail_delivery(*_args):
-        raise EmailDeliveryError("Gmail could not send the verification email.")
-
-    monkeypatch.setattr(main, "send_otp_email", fail_delivery)
-
-    registration = client.post("/api/auth/register", json={
-        "email": "delivery-failure@example.com", "full_name": "Delivery Failure",
-        "password": "Delivery-Failure-Password-123!",
-    })
+    token, _ = bootstrap(client)
     login = client.post("/api/auth/login", json={
-        "email": "admin@example.com", "password": "Strong-Admin-Password-123!",
+        "email": "admin@example.com",
+        "password": "Strong-Admin-Password-123!",
     })
-    assert registration.status_code == 503
-    assert login.status_code == 503
-
-    with SessionLocal() as db:
-        assert db.scalar(select(func.count(User.id))) == 1
-        assert db.scalar(select(func.count(OTPChallenge.id))) == 0
-        assert db.scalar(select(func.count(AuthSession.id))) == 1
+    assert login.status_code == 200
+    assert client.get("/api/auth/me", headers=auth(login.json()["access_token"])).status_code == 200
+    assert client.post("/api/auth/otp/verify", json={}).status_code == 404
+    assert client.post("/api/auth/email/forgot", json={}).status_code == 404
+    assert client.get("/api/auth/me", headers=auth(token)).status_code == 200

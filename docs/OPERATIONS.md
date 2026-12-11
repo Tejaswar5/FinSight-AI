@@ -34,7 +34,7 @@ The scheduler runs one job per interval, requires six distinct periods for drift
 
 The SQLite database contains workspace accounts, financial records, document text, sessions and audit history. Store backups in a private location with access controls; never include `.env` in a public archive.
 
-The API startup applies an idempotent additive migration for recovery-email fields on legacy `users` tables and creates the recovery-proof table. It does not replace the database or rewrite existing account/financial rows. Still keep the normal private database backup before deploying application updates.
+The API startup creates the password-recovery credential table and applies an idempotent partial unique index for one active super administrator per workspace. The migration does not rewrite or delete existing users, financial records, documents, or audit history. If the existing database contains multiple active administrators in one workspace, startup stops with an explicit error instead of changing roles; resolve that condition from a verified backup before starting the API.
 
 For Docker Compose, run this from the project root. It stops only the API while copying the database and upload directory, then starts the API again even if copying fails. The backup is placed outside the project so it cannot be committed accidentally:
 
@@ -54,13 +54,52 @@ try {
 
 For a local, non-Docker API, stop the Uvicorn process before copying those same paths. Back up `backend/data/models`, `backend/data/vector_store` and `backend/data/ml_tracking` separately when retaining trained models, embeddings or tracking history. Keep a database backup and its corresponding model/index backups together.
 
+## Recover the existing super administrator
+
+The application has no anonymous or administrator-initiated API for resetting the super administrator. The local SQLite CLI never creates an administrator. It lists existing administrator IDs and login identifiers without password hashes; recovery requires selecting the existing account and typing `RECOVER <ID>` before changing anything.
+
+For Docker Compose, run from the project root. First identify the existing account:
+
+```powershell
+docker compose run --rm --no-deps backend python -m app.recover_super_admin --list
+```
+
+Then stop the API so only the recovery CLI writes to the database, run the interactive recovery, and restart the API:
+
+```powershell
+docker compose stop backend
+if ($LASTEXITCODE -ne 0) { throw "Could not stop the backend." }
+try {
+    docker compose run --rm --no-deps backend python -m app.recover_super_admin
+    if ($LASTEXITCODE -ne 0) { throw "Super administrator recovery failed." }
+} finally {
+    docker compose start backend
+    if ($LASTEXITCODE -ne 0) { Write-Warning "The API did not restart; check docker compose ps." }
+}
+```
+
+For a local, non-Docker installation, stop Uvicorn first, then use the same Python environment and database configuration as the API:
+
+```powershell
+Set-Location .\backend
+.\.venv\Scripts\Activate.ps1
+python -m app.recover_super_admin --list
+python -m app.recover_super_admin
+```
+
+The interactive recovery asks for the existing administrator ID, a new username or email address, and typed confirmation. It then prompts twice for the new password using hidden terminal input. It updates the selected account's identifier and password hash, preserves that account's ID, workspace and administrator role, ensures that account remains the sole active administrator, revokes its existing sessions, and records a credential-free audit event. It does not create an account or remove workspace data. Identifiers must be unique within the workspace. Do not run it against an unverified database path.
+
+After recovery, sign in at the normal FinSight login screen with the new identifier and password. The new login identifier is stored in the existing unique `users.email` column; no user-table rebuild or migration is needed.
+
+For ordinary active users, the authenticated super administrator can issue a one-time credential from **User & access control**. Verify the person's identity out of band before sharing it. The credential is displayed once, expires after 15 minutes, and must be redeemed with the user's username/email and a new password. No external email account or delivery service is required.
+
 ## Reset demo workspace
 
 There is no automatic destructive reset command. To reset a local development workspace, stop the API and back up then manually move `backend/data/finsight.db`; the next API start recreates demo rows. This discards accounts, documents, audit logs and imported data. It does not automatically delete vector indexes or trained artifacts; remove those separately only when intentionally resetting that workspace.
 
 ## Docker
 
-Compose persists SQLite via `./backend/data:/app/data` and uses only backend + frontend containers. `docker compose down` stops containers but preserves the bind-mounted database. Advanced ML packages are not installed in the standard backend image. To run advanced local ML in Docker, build a custom backend image from `backend/requirements-ml.txt` and provision persistent storage and compatible GPU passthrough explicitly.
+Compose persists SQLite via `./backend/data:/app/data` and uses only backend + frontend containers. Registration, authentication and account recovery require no email delivery configuration or external email service. Public registration is available after the first administrator bootstraps the workspace; each successful registration creates an active ordinary user immediately. `docker compose down` stops containers but preserves the bind-mounted database. Advanced ML packages are not installed in the standard backend image. To run advanced local ML in Docker, build a custom backend image from `backend/requirements-ml.txt` and provision persistent storage and compatible GPU passthrough explicitly.
 
 ## Troubleshooting
 

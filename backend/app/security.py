@@ -11,6 +11,20 @@ from .config import JWT_ALGORITHM, JWT_EXPIRE_MINUTES, JWT_SECRET
 _password_hasher = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
 
 
+def normalize_login_identifier(value: str) -> str:
+    identifier = value.strip().lower()
+    if re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", identifier):
+        if len(identifier) <= 320:
+            return identifier
+    elif re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,31}", identifier):
+        return identifier
+
+    raise ValueError(
+        "Use a valid email address or a username of 3-32 letters, numbers, dots, "
+        "underscores, or hyphens."
+    )
+
+
 def validate_password(password: str) -> None:
     if len(password) < 12:
         raise ValueError("Password must contain at least 12 characters.")

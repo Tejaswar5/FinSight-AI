@@ -4,7 +4,6 @@ import financeHero from './assets/finance-hero.png';
 const TOKEN_KEY = 'finsight.access_token';
 const navItems = [
   { label: 'Overview', icon: '◫', group: 'Workspace' },
-  { label: 'Account security', icon: '◇', group: 'Workspace' },
   { label: 'Forecasting', icon: '⌁', group: 'Premium' },
   { label: 'ML Studio', icon: '∿', group: 'Premium' },
   { label: 'AI Operations', icon: '✧', group: 'Premium' },
@@ -112,7 +111,7 @@ export default function App() {
   const canAdmin = user?.role === 'admin';
 
   if (loading) return <div className="boot-screen"><div className="brand-mark">F</div><span>Preparing your workspace…</span></div>;
-  if (!token || !user) return <AuthScreen mode={authMode} setMode={setAuthMode} bootstrapRequired={bootstrapRequired} onAuth={completeAuth} initialError={error} />;
+  if (!token || !user) return <AuthScreen mode={authMode} setMode={setAuthMode} onAuth={completeAuth} initialError={error} />;
 
   return (
     <div className="app-shell">
@@ -130,7 +129,7 @@ export default function App() {
         </nav>
         <div className="sidebar-bottom">
           <div className="plan-card access-card"><div className="plan-card-top access-card-top"><span>{canAdmin ? 'ADMINISTRATOR' : 'WORKSPACE ACCESS'}</span><span className="plan-pill access-pill">{canAdmin ? 'ADMIN' : 'FULL ACCESS'}</span></div><p>{canAdmin ? 'You manage this workspace.' : 'All workspace features are available to you.'}</p></div>
-          <div className="profile-row"><div className="avatar">{initials(user.full_name)}</div><div className="profile-copy"><strong>{user.full_name}</strong><small>{user.email}</small></div><button type="button" className="password-btn" onClick={() => setShowPasswordChange(true)} title="Change password" aria-label="Change password">⌁</button><button type="button" className="logout-btn" onClick={logout} title="Sign out" aria-label="Sign out">↗</button></div>
+          <div className="profile-row"><div className="avatar">{initials(user.full_name)}</div><div className="profile-copy"><strong>{user.full_name}</strong><small>{user.identifier || user.email || user.username}</small></div><button type="button" className="password-btn" onClick={() => setShowPasswordChange(true)} title="Change password" aria-label="Change password">⌁</button><button type="button" className="logout-btn" onClick={logout} title="Sign out" aria-label="Sign out">↗</button></div>
         </div>
       </aside>
       <main className="main-panel">
@@ -139,7 +138,6 @@ export default function App() {
           {error && <div className="alert alert-error" role="alert"><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
           {notice && <div className="alert alert-success" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Dismiss message">×</button></div>}
           {page === 'Overview' && <OverviewPage token={token} user={user} setPage={setPage} setNotice={setNotice} setError={setError} />}
-          {page === 'Account security' && <AccountSecurityPage token={token} />}
           {page === 'Forecasting' && <ForecastPage token={token} />}
           {page === 'ML Studio' && <MLStudioPage token={token} />}
           {page === 'AI Operations' && <AdvancedAIPage token={token} />}
@@ -198,293 +196,160 @@ function PasswordChangeModal({ token, onClose, onChanged }) {
   </div>;
 }
 
-function AccountSecurityPage({ token }) {
-  const [status, setStatus] = useState(null);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [recoveryEmail, setRecoveryEmail] = useState('');
-  const [challengeId, setChallengeId] = useState('');
-  const [otp, setOtp] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-
-  const load = useCallback(async () => {
-    try {
-      setStatus(await api('/api/auth/recovery-email', token));
-    } catch (err) {
-      setError(err.message);
-    }
-  }, [token]);
-  useEffect(() => { load(); }, [load]);
-
-  async function beginChange(event) {
-    event.preventDefault();
-    setBusy(true); setError(''); setNotice('');
-    try {
-      const result = await api('/api/auth/recovery-email', token, {
-        method: 'POST',
-        body: JSON.stringify({ current_password: currentPassword, recovery_email: recoveryEmail }),
-      });
-      setChallengeId(result.challenge_id);
-      setOtp('');
-      setNotice('Enter the verification code sent to your new recovery address.');
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  }
-
-  async function verifyChange(event) {
-    event.preventDefault();
-    setBusy(true); setError(''); setNotice('');
-    try {
-      const result = await api('/api/auth/recovery-email/verify', token, {
-        method: 'POST',
-        body: JSON.stringify({ challenge_id: challengeId, code: otp }),
-      });
-      setStatus({ verified: result.verified, masked_email: result.masked_email });
-      setChallengeId('');
-      setOtp('');
-      setCurrentPassword('');
-      setRecoveryEmail('');
-      setNotice(result.message);
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  }
-
-  async function resendCode() {
-    setBusy(true); setError('');
-    try {
-      const result = await api('/api/auth/otp/resend', token, {
-        method: 'POST',
-        body: JSON.stringify({ challenge_id: challengeId }),
-      });
-      setNotice(result.message);
-      setOtp('');
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  }
-
-  return <>
-    <PageHeader eyebrow="ACCOUNT & PRIVACY" title="Account security" subtitle="Manage the verified address used for account recovery. Changes require your current password and an email verification code." />
-    {error && <div className="alert alert-error" role="alert">{error}</div>}
-    {notice && <div className="alert alert-success" role="status">{notice}</div>}
-    <section className="surface account-security-panel">
-      <div className="section-heading">
-        <div><span className="eyebrow">RECOVERY CHANNEL</span><h2>Verified recovery email</h2><p>A separate, verified address lets you recover access if you forget your sign-in email or password.</p></div>
-        <span className={`tag ${status?.verified ? 'tag-verified' : ''}`}>{status?.verified ? 'VERIFIED' : 'NOT SET'}</span>
-      </div>
-      <div className="recovery-status">
-        <span className={`recovery-status-icon ${status?.verified ? 'verified' : ''}`}>{status?.verified ? '✓' : '◇'}</span>
-        <div><strong>{status?.verified ? status.masked_email : 'No verified recovery address'}</strong><small>{status?.verified ? 'Only you can see this masked address.' : 'Add an address you can access independently of your sign-in email.'}</small></div>
-      </div>
-      {challengeId ? <form className="recovery-change-form" onSubmit={verifyChange}>
-        <label>Verification code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength="6" maxLength="6" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" /></label>
-        <div className="button-row"><button type="submit" className="btn btn-primary" disabled={busy || otp.length !== 6}>{busy ? 'Verifying…' : 'Verify recovery email →'}</button><button type="button" className="btn btn-secondary" disabled={busy} onClick={resendCode}>Resend code</button></div>
-      </form> : <form className="recovery-change-form" onSubmit={beginChange}>
-        <label>Current password<input type="password" autoComplete="current-password" required maxLength="128" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
-        <label>New recovery email<input type="email" autoComplete="email" required maxLength="320" value={recoveryEmail} onChange={(event) => setRecoveryEmail(event.target.value)} placeholder="recovery@company.com" /></label>
-        <button className="btn btn-primary" disabled={busy}>{busy ? 'Sending code…' : status?.verified ? 'Change recovery email →' : 'Add recovery email →'}</button>
-      </form>}
-      <p className="forecast-warning">We will notify your sign-in and previous recovery addresses after a successful change. Recovery email updates only take effect after verification.</p>
-    </section>
-  </>;
-}
-
-function AuthScreen({ mode, setMode, bootstrapRequired, onAuth, initialError }) {
-  const [email, setEmail] = useState('');
-  const [recoveryEmail, setRecoveryEmail] = useState('');
+function AuthScreen({ mode, setMode, onAuth, initialError }) {
+  const [identifier, setIdentifier] = useState('');
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
+  const [recoveryCredential, setRecoveryCredential] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [bootstrapSecret, setBootstrapSecret] = useState('');
-  const [challengeId, setChallengeId] = useState('');
-  const [otp, setOtp] = useState('');
-  const [proofToken, setProofToken] = useState('');
-  const [recoveredEmails, setRecoveredEmails] = useState([]);
-  const [emailRevealed, setEmailRevealed] = useState(false);
-  const [step, setStep] = useState('credentials');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError || '');
   const [notice, setNotice] = useState('');
 
   const isBootstrap = mode === 'bootstrap';
   const isRegister = mode === 'register';
-  const isForgotPassword = mode === 'forgot-password';
-  const isForgotEmail = mode === 'forgot-email';
-  const isRecovery = isForgotPassword || isForgotEmail;
-  const isOTP = step === 'otp' && !isBootstrap;
+  const isRecovery = mode === 'forgot-password';
 
   async function submit(event) {
-    event.preventDefault(); setBusy(true); setError(''); setNotice('');
+    event.preventDefault();
+    if (isRegister && password !== confirmPassword) {
+      setError('Password and confirmation do not match.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice('');
     try {
-      if (mode === 'bootstrap') {
-        const payload = await api('/api/auth/bootstrap', null, { method: 'POST', body: JSON.stringify({ email, full_name: fullName, password, bootstrap_secret: bootstrapSecret }) });
-        onAuth(payload);
-      } else {
-        const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
-        const body = mode === 'register' ? { email, full_name: fullName, password } : { email, password };
-        const result = await api(endpoint, null, { method: 'POST', body: JSON.stringify(body) });
-        setChallengeId(result.challenge_id);
-        setStep('otp');
-        setNotice('Check your inbox for the 6-digit verification code. It expires in 5 minutes.');
-      }
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  }
-
-  async function startRecovery(event) {
-    event.preventDefault(); setBusy(true); setError(''); setNotice('');
-    try {
-      const requestEmail = isForgotEmail ? recoveryEmail : email;
-      const endpoint = isForgotEmail ? '/api/auth/email/forgot' : '/api/auth/password/forgot';
-      const body = isForgotEmail ? { recovery_email: requestEmail } : { email: requestEmail };
-      const result = await api(endpoint, null, { method: 'POST', body: JSON.stringify(body) });
-      setChallengeId(result.challenge_id);
-      setOtp('');
-      setStep('otp');
-      setNotice(result.message);
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  }
-
-  async function verify(event) {
-    event.preventDefault(); setBusy(true); setError('');
-    try {
-      if (isForgotPassword) {
-        if (newPassword !== confirmPassword) {
-          setError('New password and confirmation do not match.');
-          return;
-        }
-        const result = await api('/api/auth/password/reset', null, {
+      if (isBootstrap) {
+        const payload = await api('/api/auth/bootstrap', null, {
           method: 'POST',
-          body: JSON.stringify({ challenge_id: challengeId, code: otp, new_password: newPassword }),
+          body: JSON.stringify({ email: identifier, full_name: fullName, password, bootstrap_secret: bootstrapSecret }),
+        });
+        onAuth(payload);
+      } else if (isRegister) {
+        const result = await api('/api/auth/register', null, {
+          method: 'POST',
+          body: JSON.stringify({ identifier, password }),
         });
         setMode('login');
-        setStep('credentials');
         setPassword('');
-        setNewPassword('');
         setConfirmPassword('');
-        setChallengeId('');
-        setOtp('');
-        setError('');
         setNotice(result.message);
-        return;
-      }
-      if (isForgotEmail) {
-        const result = await api('/api/auth/email/forgot/verify', null, {
+      } else {
+        const payload = await api('/api/auth/login', null, {
           method: 'POST',
-          body: JSON.stringify({ challenge_id: challengeId, code: otp }),
+          body: JSON.stringify({ identifier, password }),
         });
-        setProofToken(result.proof_token);
-        setRecoveredEmails(result.masked_emails);
-        setStep('reveal');
-        setNotice('Your recovery address was verified. Sign-in emails are masked until you reveal them.');
-        return;
+        onAuth(payload);
       }
-      const payload = await api('/api/auth/otp/verify', null, { method: 'POST', body: JSON.stringify({ challenge_id: challengeId, code: otp }) });
-      onAuth(payload);
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
-  async function revealEmails() {
-    setBusy(true); setError('');
+  async function requestRecoveryInstructions(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
     try {
-      const result = await api('/api/auth/email/forgot/reveal', null, {
+      const result = await api('/api/auth/password/forgot', null, {
         method: 'POST',
-        body: JSON.stringify({ proof_token: proofToken }),
+        body: JSON.stringify({ identifier }),
       });
-      setRecoveredEmails(result.emails);
-      setEmailRevealed(true);
-      setProofToken('');
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
+      setNotice(result.message);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
-  async function resend() {
-    setBusy(true); setError('');
+  async function recoverPassword(event) {
+    event.preventDefault();
+    setError('');
+    if (newPassword !== confirmPassword) {
+      setError('New password and confirmation do not match.');
+      return;
+    }
+    setBusy(true);
     try {
-      const result = await api('/api/auth/otp/resend', null, { method: 'POST', body: JSON.stringify({ challenge_id: challengeId }) });
-      setNotice(result.message + ' The new code expires in 5 minutes.');
-      setOtp('');
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
+      const payload = await api('/api/auth/password/recover', null, {
+        method: 'POST',
+        body: JSON.stringify({ identifier, recovery_credential: recoveryCredential, new_password: newPassword }),
+      });
+      onAuth(payload);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   function changeMode(next) {
     setMode(next);
-    setStep('credentials');
-    setChallengeId('');
-    setOtp('');
+    setPassword('');
+    setRecoveryCredential('');
     setNewPassword('');
     setConfirmPassword('');
-    setProofToken('');
-    setRecoveredEmails([]);
-    setEmailRevealed(false);
     setError('');
     setNotice('');
   }
 
   const title = isBootstrap
     ? 'Create your admin account.'
-    : isOTP
-      ? isForgotPassword ? 'Choose a new password.' : isForgotEmail ? 'Verify your recovery email.' : 'Enter your verification code.'
-      : isForgotPassword ? 'Reset your password.'
-        : isForgotEmail ? 'Find your sign-in email.'
-          : isRegister ? 'Create your FinSight account.' : 'Your financial command center.';
+    : isRecovery
+      ? 'Recover your account.'
+      : isRegister
+          ? 'Create your account.'
+        : 'Your financial command center.';
   const subtitle = isBootstrap
-    ? 'The first account becomes the workspace administrator and receives full workspace access.'
-    : isOTP
-      ? isForgotEmail ? 'Enter the one-time code sent to your verified recovery email.'
-        : isForgotPassword ? 'Enter the code from your recovery inbox, then choose a new password.'
-          : `We sent a one-time code to ${email}. Verify it to continue.`
-      : isForgotEmail ? 'Use the recovery email address you previously verified in account security.'
-        : isForgotPassword ? 'Enter the email address on your account. If it is eligible, we will send a recovery code.'
-          : isRegister ? 'Create a workspace account. Email verification is required before access is granted.'
-            : 'Sign in securely. Every password sign-in requires an email verification code.';
+    ? 'The first account becomes the workspace super administrator.'
+    : isRecovery
+      ? 'Contact your workspace administrator for a one-time recovery credential. You must set a new password to use it.'
+      : isRegister
+        ? 'Create a workspace account and sign in immediately. No email verification is required.'
+        : 'Sign in with your username or email and password.';
 
   return <div className="auth-page">
     <section className="auth-card">
       <div className="auth-brand"><div className="brand-mark">F</div><div><strong>FinSight <em>AI</em></strong><small>ENTERPRISE 3.1</small></div></div>
-      <div className="auth-eyebrow">{isBootstrap ? 'FIRST-TIME WORKSPACE SETUP' : isRecovery ? 'ACCOUNT RECOVERY' : isOTP ? 'EMAIL VERIFICATION' : isRegister ? 'CREATE YOUR ACCOUNT' : 'WELCOME BACK'}</div>
-      <h1>{step === 'reveal' ? 'Your sign-in email.' : title}</h1>
-      <p className="auth-subtitle">{step === 'reveal' ? 'Your verified recovery address is linked to these account emails.' : subtitle}</p>
+      <div className="auth-eyebrow">{isBootstrap ? 'FIRST-TIME WORKSPACE SETUP' : isRecovery ? 'ACCOUNT RECOVERY' : isRegister ? 'CREATE AN ACCOUNT' : 'WELCOME BACK'}</div>
+      <h1>{title}</h1>
+      <p className="auth-subtitle">{subtitle}</p>
       {error && <div className="alert alert-error" role="alert">{error}</div>}
       {notice && <div className="alert alert-success" role="status">{notice}</div>}
-      {isRecovery && step === 'credentials' && <form onSubmit={startRecovery} className="auth-form">
-        {isForgotEmail
-          ? <label>Verified recovery email<input required type="email" value={recoveryEmail} onChange={(event) => setRecoveryEmail(event.target.value)} placeholder="recovery@company.com" autoComplete="email" /></label>
-          : <label>Work email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@company.com" autoComplete="username" /></label>}
-        <button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Please wait…' : 'Send recovery code →'}</button>
-      </form>}
-      {isOTP && <form onSubmit={verify} className="auth-form">
-        <label>6-digit email code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength="6" maxLength="6" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" /></label>
-        {isForgotPassword && <>
+      {isRecovery && <>
+        <form onSubmit={requestRecoveryInstructions} className="auth-form">
+          <label>Username or email<input required type="text" value={identifier} onChange={(event) => setIdentifier(event.target.value)} placeholder="username or you@company.com" autoComplete="username" maxLength="320" /></label>
+          <button className="btn btn-secondary btn-wide" disabled={busy}>{busy ? 'Please wait...' : 'Show recovery instructions'}</button>
+        </form>
+        <div className="auth-recovery-help"><strong>Already received a recovery credential?</strong><span>Enter it below with your username or email and a new password. Credentials expire after 15 minutes and can be used once.</span></div>
+        <form onSubmit={recoverPassword} className="auth-form">
+          <label>Recovery credential<input required type="password" autoComplete="off" value={recoveryCredential} onChange={(event) => setRecoveryCredential(event.target.value)} /></label>
           <label>New password<input required type="password" minLength="12" maxLength="128" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
           <label>Confirm new password<input required type="password" minLength="12" maxLength="128" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label>
           <small className="password-hint">At least 12 characters with upper/lower-case letters, a number and a symbol.</small>
-        </>}
-        <button className="btn btn-primary btn-wide" disabled={busy || otp.length !== 6}>{busy ? 'Verifying…' : isForgotPassword ? 'Reset password →' : isForgotEmail ? 'Verify recovery email →' : 'Verify and continue →'}</button>
-        <button type="button" className="btn btn-secondary btn-wide" disabled={busy} onClick={resend}>Send a new code</button>
-      </form>}
-      {isForgotEmail && step === 'reveal' && <div className="auth-recovery-result">
-        <div className="recovery-email-list">{recoveredEmails.map((item) => <strong key={item}>{item}</strong>)}</div>
-        {!emailRevealed
-          ? <button type="button" className="btn btn-primary btn-wide" disabled={busy} onClick={revealEmails}>{busy ? 'Loading…' : 'Reveal sign-in email'}</button>
-          : <button type="button" className="btn btn-secondary btn-wide" onClick={() => changeMode('login')}>Return to sign in</button>}
-      </div>}
-      {!isRecovery && !isOTP && <form onSubmit={submit} className="auth-form">
-        {(isBootstrap || isRegister) && <label>Full name<input required minLength="2" maxLength="120" value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Your name" autoComplete="name" /></label>}
+          <button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Resetting password...' : 'Set password and sign in'}</button>
+        </form>
+        <div className="auth-switch"><button type="button" onClick={() => changeMode('login')}>Back to sign in</button></div>
+      </>}
+      {!isRecovery && <form onSubmit={submit} className="auth-form">
+        {isBootstrap && <label>Full name<input required minLength="2" maxLength="120" value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Your name" autoComplete="name" /></label>}
         {isBootstrap && <label>Workspace setup key <span className="muted-inline">(required in production; optional locally)</span><input type="password" value={bootstrapSecret} onChange={(event) => setBootstrapSecret(event.target.value)} placeholder="Enter your setup key" autoComplete="off" /></label>}
-        <label>Work email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@company.com" autoComplete="username" /></label>
+        <label>{isBootstrap ? 'Administrator email' : 'Username or email'}<input required type="text" value={identifier} onChange={(event) => setIdentifier(event.target.value)} placeholder={isBootstrap ? 'admin@company.com' : 'username or you@company.com'} autoComplete="username" maxLength="320" /></label>
         <label>Password<input required type="password" minLength={isBootstrap || isRegister ? 12 : 1} maxLength="128" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={isBootstrap || isRegister ? '12+ characters, upper/lower, number and symbol' : 'Enter your password'} autoComplete={isBootstrap || isRegister ? 'new-password' : 'current-password'} /></label>
         {(isBootstrap || isRegister) && <small className="password-hint">Use at least 12 characters with upper- and lower-case letters, a number and a symbol.</small>}
-        <button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Please wait…' : isBootstrap ? 'Create administrator →' : isRegister ? 'Create account and send code →' : 'Continue with email OTP →'}</button>
+        {isRegister && <label>Confirm password<input required type="password" minLength="12" maxLength="128" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" /></label>}
+        <button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Please wait...' : isBootstrap ? 'Create administrator' : isRegister ? 'Create account' : 'Sign in'}</button>
       </form>}
-      {!isBootstrap && !isRecovery && !isOTP && <div className="auth-switch">{isRegister ? 'Already have an account?' : 'New to FinSight?'} <button type="button" onClick={() => changeMode(isRegister ? 'login' : 'register')}>{isRegister ? 'Sign in' : 'Create account'}</button></div>}
-      {mode === 'login' && <div className="auth-recovery-links"><button type="button" onClick={() => changeMode('forgot-password')}>Forgot password?</button><button type="button" onClick={() => changeMode('forgot-email')}>Forgot sign-in email?</button></div>}
-      {isRecovery && <div className="auth-switch"><button type="button" onClick={() => changeMode('login')}>← Back to sign in</button></div>}
-      <div className="auth-foot"><span>Password-protected accounts</span><span>Email OTP verification</span></div>
+      {!isBootstrap && !isRecovery && <div className="auth-switch">{isRegister ? 'Already have an account?' : 'New to FinSight?'} <button type="button" onClick={() => changeMode(isRegister ? 'login' : 'register')}>{isRegister ? 'Sign in' : 'Create account'}</button></div>}
+      {mode === 'login' && <div className="auth-recovery-links"><button type="button" onClick={() => changeMode('forgot-password')}>Forgot password?</button></div>}
+      <div className="auth-foot"><span>Password-protected accounts</span><span>No email service required</span></div>
     </section>
     <aside className="auth-visual">
       <img className="auth-visual-image" src={financeHero} alt="Financial growth illustration with stacked coins, a laptop dashboard, and a rising chart" />
@@ -492,7 +357,7 @@ function AuthScreen({ mode, setMode, bootstrapRequired, onAuth, initialError }) 
       <div className="auth-visual-top"><span>FINSIGHT INTELLIGENCE</span><span><i /> PRIVATE WORKSPACE</span></div>
       <div className="auth-visual-copy"><span>SEE THE SIGNAL. PLAN WITH CONFIDENCE.</span><h2>Financial clarity,<br /><em>beautifully in view.</em></h2><p>Bring budgets, forecasts and financial signals into one thoughtful workspace.</p></div>
       <div className="auth-visual-proof"><div><strong>01</strong><span>Explainable analytics</span></div><div><strong>02</strong><span>Secure by design</span></div><div><strong>03</strong><span>Your data, your workspace</span></div></div>
-      <div className="auth-side-note"><span className="pulse-dot" /> Deterministic finance calculations · Optional hosted AI</div>
+      <div className="auth-side-note"><span className="pulse-dot" /> Deterministic finance calculations | Optional hosted AI</div>
     </aside>
   </div>;
 }
@@ -799,17 +664,124 @@ function ReportsPage({ token }) {
 }
 
 function AdminPage({ token, user, setNotice, setError }) {
-  const [users, setUsers] = useState([]); const [overview, setOverview] = useState(null); const [audit, setAudit] = useState([]);
-  const [form, setForm] = useState({ full_name: '', email: '', password: '', role: 'user' }); const [busy, setBusy] = useState(false);
-  const load = useCallback(async () => { try { const [u, o, a] = await Promise.all([api('/api/admin/users', token), api('/api/admin/overview', token), api('/api/admin/audit?limit=30', token)]); setUsers(u); setOverview(o); setAudit(a); } catch (err) { setError(err.message); } }, [token, setError]);
+  const [users, setUsers] = useState([]);
+  const [overview, setOverview] = useState(null);
+  const [audit, setAudit] = useState([]);
+  const [form, setForm] = useState({ full_name: '', email: '', password: '' });
+  const [busy, setBusy] = useState(false);
+  const [recoveryBusy, setRecoveryBusy] = useState(null);
+  const [recoveryCredential, setRecoveryCredential] = useState(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [directory, summary, activity] = await Promise.all([
+        api('/api/admin/users', token),
+        api('/api/admin/overview', token),
+        api('/api/admin/audit?limit=30', token),
+      ]);
+      setUsers(directory);
+      setOverview(summary);
+      setAudit(activity);
+    } catch (err) {
+      setError(err.message);
+    }
+  }, [token, setError]);
+
   useEffect(() => { load(); }, [load]);
-  async function create(event) { event.preventDefault(); setBusy(true); setError(''); try { const created = await api('/api/admin/users', token, { method: 'POST', body: JSON.stringify(form) }); setNotice(`Created ${created.email}.`); setForm({ full_name: '', email: '', password: '', role: 'user' }); await load(); } catch (err) { setError(err.message); } finally { setBusy(false); } }
-  async function update(target, patch) { setError(''); try { await api(`/api/admin/users/${target.id}`, token, { method: 'PATCH', body: JSON.stringify(patch) }); setNotice(`Updated access for ${target.email}.`); await load(); } catch (err) { setError(err.message); } }
-  return <><PageHeader eyebrow="WORKSPACE GOVERNANCE" title="User & access control" subtitle="Create accounts, manage administrator roles and review workspace activity. All members have full product-feature access."/>
-    <section className="kpi-grid admin-kpis"><KPI label="TOTAL USERS" value={overview?.users ?? '—'} hint="Workspace accounts"/><KPI label="ACTIVE USERS" value={overview?.active_users ?? '—'} hint="Can sign in"/><KPI label="FINANCIAL RECORDS" value={overview?.financial_records ?? '—'} hint="Shared workspace data"/><KPI label="DOCUMENTS" value={overview?.documents ?? '—'} hint="Workspace knowledge base"/></section>
-    <section className="two-column-panels admin-layout"><section className="surface"><div className="section-heading"><div><span className="eyebrow">ACCOUNT PROVISIONING</span><h2>Create workspace user</h2></div><span className="tag tag-admin">ADMIN ONLY</span></div><form className="admin-create-form" onSubmit={create}><label>Full name<input required minLength="2" maxLength="120" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })}/></label><label>Email address<input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })}/></label><label>Temporary password<input type="password" required minLength="12" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })}/><small>12+ chars, upper/lower, number and symbol. Share securely.</small></label><label>Role<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="user">Workspace user</option><option value="admin">Administrator</option></select></label><button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Creating…' : 'Create user →'}</button></form></section>
-    <section className="surface access-guide"><div className="section-heading"><div><span className="eyebrow">ACCESS MODEL</span><h2>Workspace permissions</h2></div></div><div className="permission-card"><span className="permission-symbol admin-symbol">A</span><div><strong>Administrator</strong><small>All product features plus account provisioning, role management and audit visibility.</small></div><span className="access-badge">ADMIN</span></div><div className="permission-card"><span className="permission-symbol standard-symbol">U</span><div><strong>Workspace user</strong><small>Full access to finance, forecasting, ML, scenarios, documents, AI and reports.</small></div><span className="access-badge standard-badge">FULL ACCESS</span></div></section></section>
-    <section className="surface user-table-surface"><div className="section-heading"><div><span className="eyebrow">DIRECTORY</span><h2>Workspace users</h2></div><button className="btn btn-quiet" onClick={load}>↻ Refresh</button></div><div className="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>Status</th><th>Created</th></tr></thead><tbody>{users.map((item) => <tr key={item.id}><td><div className="table-user"><span className="mini-avatar">{initials(item.full_name)}</span><div><strong>{item.full_name}</strong><small>{item.email}</small></div></div></td><td><select aria-label={`Role for ${item.email}`} value={item.role} disabled={item.id === user.id} onChange={(e) => update(item, { role: e.target.value })}><option value="admin">Admin</option><option value="user">User</option></select></td><td><button className={`status-toggle ${item.is_active ? 'enabled' : ''}`} disabled={item.id === user.id} onClick={() => update(item, { is_active: !item.is_active })}>{item.is_active ? 'Active' : 'Inactive'}</button></td><td>{item.created_at ? new Date(item.created_at).toLocaleDateString() : '—'}</td></tr>)}</tbody></table></div></section>
-    <section className="surface audit-surface"><div className="section-heading"><div><span className="eyebrow">AUDIT TRAIL</span><h2>Recent workspace activity</h2></div><span className="tag">LATEST 30</span></div>{audit.length ? <div className="audit-list">{audit.map((item) => <div className="audit-row" key={item.id}><i/><div><strong>{item.action}</strong><small>{item.detail || item.target_type}</small></div><time>{new Date(item.created_at).toLocaleString()}</time></div>)}</div> : <EmptyState title="No activity recorded yet" text="Administrative and import actions will appear here."/>}</section>
+
+  async function create(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const created = await api('/api/admin/users', token, {
+        method: 'POST',
+        body: JSON.stringify(form),
+      });
+      setNotice(`Created ${created.email}.`);
+      setForm({ full_name: '', email: '', password: '' });
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function update(target, patch) {
+    setError('');
+    try {
+      await api(`/api/admin/users/${target.id}`, token, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      setNotice(patch.is_active ? `Activated ${target.identifier || target.email}.` : `Deactivated ${target.identifier || target.email}.`);
+      await load();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function issueRecoveryCredential(target) {
+    const targetIdentifier = target.identifier || target.email || target.username;
+    if (!window.confirm(`Issue a one-time recovery credential for ${targetIdentifier}? Any previous credential will stop working.`)) return;
+    setRecoveryBusy(target.id);
+    setRecoveryCredential(null);
+    setError('');
+    try {
+      const result = await api(`/api/admin/users/${target.id}/password-recovery`, token, { method: 'POST' });
+      setRecoveryCredential({ identifier: targetIdentifier, value: result.recovery_credential, message: result.message });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRecoveryBusy(null);
+    }
+  }
+
+  return <>
+    <PageHeader eyebrow="WORKSPACE GOVERNANCE" title="User & access control" subtitle="Manage users, recover access and review workspace activity. This workspace has one protected super administrator." />
+    <section className="kpi-grid admin-kpis">
+      <KPI label="TOTAL USERS" value={overview?.users ?? '?'} hint="Workspace accounts" />
+      <KPI label="ACTIVE USERS" value={overview?.active_users ?? '?'} hint="Can sign in" />
+      <KPI label="FINANCIAL RECORDS" value={overview?.financial_records ?? '?'} hint="Shared workspace data" />
+      <KPI label="DOCUMENTS" value={overview?.documents ?? '?'} hint="Workspace knowledge base" />
+    </section>
+    {recoveryCredential && <section className="surface recovery-credential-panel" role="status">
+      <div className="section-heading"><div><span className="eyebrow">ONE-TIME RECOVERY CREDENTIAL</span><h2>Share securely with {recoveryCredential.identifier}</h2></div><button type="button" className="btn btn-quiet" onClick={() => setRecoveryCredential(null)}>Dismiss</button></div>
+      <p>{recoveryCredential.message} The user must set a new password immediately.</p>
+      <code className="recovery-credential-value">{recoveryCredential.value}</code>
+      <small>This credential is shown once here, expires in 15 minutes, and is never written to the audit log.</small>
+    </section>}
+    <section className="two-column-panels admin-layout">
+      <section className="surface">
+        <div className="section-heading"><div><span className="eyebrow">ACCOUNT PROVISIONING</span><h2>Create workspace user</h2></div><span className="tag tag-admin">ADMIN ONLY</span></div>
+        <form className="admin-create-form" onSubmit={create}>
+          <label>Full name<input required minLength="2" maxLength="120" value={form.full_name} onChange={(event) => setForm({ ...form, full_name: event.target.value })} /></label>
+          <label>Email address<input type="email" required maxLength="320" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
+          <label>Temporary password<input type="password" required minLength="12" maxLength="128" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /><small>12+ chars, upper/lower, number and symbol. Share securely.</small></label>
+          <button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Creating?' : 'Create user ?'}</button>
+        </form>
+      </section>
+      <section className="surface access-guide">
+        <div className="section-heading"><div><span className="eyebrow">ACCESS MODEL</span><h2>Workspace permissions</h2></div></div>
+        <div className="permission-card"><span className="permission-symbol admin-symbol">A</span><div><strong>Super administrator</strong><small>One protected administrator manages accounts, recovery and audit visibility.</small></div><span className="access-badge">ADMIN</span></div>
+        <div className="permission-card"><span className="permission-symbol standard-symbol">U</span><div><strong>Workspace user</strong><small>Full access to finance, forecasting, ML, scenarios, documents, AI and reports.</small></div><span className="access-badge standard-badge">FULL ACCESS</span></div>
+      </section>
+    </section>
+    <section className="surface user-table-surface">
+      <div className="section-heading"><div><span className="eyebrow">DIRECTORY</span><h2>Workspace users</h2></div><button className="btn btn-quiet" onClick={load}>Refresh</button></div>
+      <div className="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>Status</th><th>Account recovery</th><th>Created</th></tr></thead><tbody>
+        {users.map((item) => <tr key={item.id}>
+          <td><div className="table-user"><span className="mini-avatar">{initials(item.full_name)}</span><div><strong>{item.full_name}</strong><small>{item.identifier || item.email || item.username}</small></div></div></td>
+          <td><span className={`tag ${item.role === 'admin' ? 'tag-admin' : ''}`}>{item.role === 'admin' ? 'Super admin' : 'User'}</span></td>
+          <td><button className={`status-toggle ${item.is_active ? 'enabled' : ''}`} disabled={item.id === user.id} onClick={() => update(item, { is_active: !item.is_active })}>{item.is_active ? 'Deactivate' : 'Activate'}</button></td>
+          <td>{item.role === 'admin'
+            ? <span className="muted-inline">Local recovery only</span>
+            : <button className="btn btn-secondary recovery-issue-button" disabled={!item.is_active || recoveryBusy === item.id} onClick={() => issueRecoveryCredential(item)}>{recoveryBusy === item.id ? 'Issuing...' : 'Issue credential'}</button>}</td>
+          <td>{item.created_at ? new Date(item.created_at).toLocaleDateString() : '?'}</td>
+        </tr>)}
+      </tbody></table></div>
+    </section>
+    <section className="surface audit-surface"><div className="section-heading"><div><span className="eyebrow">AUDIT TRAIL</span><h2>Recent workspace activity</h2></div><span className="tag">LATEST 30</span></div>{audit.length ? <div className="audit-list">{audit.map((item) => <div className="audit-row" key={item.id}><i /><div><strong>{item.action}</strong><small>{item.detail || item.target_type}</small></div><time>{new Date(item.created_at).toLocaleString()}</time></div>)}</div> : <EmptyState title="No activity recorded yet" text="Administrative and import actions will appear here." />}</section>
   </>;
 }

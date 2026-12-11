@@ -25,13 +25,6 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-25}
 
-      # Gmail SMTP - Email OTP
-      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USER: ${SMTP_USER:?Set SMTP_USER in .env}
-      SMTP_APP_PASSWORD: ${SMTP_APP_PASSWORD:?Set SMTP_APP_PASSWORD in .env}
-      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:?Set SMTP_FROM_EMAIL in .env}
-
     volumes:
       - ./backend/data:/app/data
       - ./backend/uploads:/app/uploads

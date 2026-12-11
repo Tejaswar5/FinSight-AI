@@ -1,13 +1,13 @@
-from conftest import auth, bootstrap, verified_login
+from conftest import auth, bootstrap, sign_in
 
 
 def workspace_user(client):
     admin_token, _ = bootstrap(client)
     created = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "premium@example.com", "full_name": "Premium User",
-        "password": "Premium-User-Password-123!", "role": "user",
+        "password": "Premium-User-Password-123!",
     }).json()
-    token, _ = verified_login(client, "premium@example.com", "Premium-User-Password-123!")
+    token, _ = sign_in(client, "premium@example.com", "Premium-User-Password-123!")
     return token
 
 
@@ -49,9 +49,9 @@ def test_document_search_is_org_scoped_and_available_to_workspace_users(client, 
 
     standard = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "basic@example.com", "full_name": "Basic User",
-        "password": "Basic-User-Password-123!", "role": "user",
+        "password": "Basic-User-Password-123!",
     }).json()
-    standard_token, _ = verified_login(client, "basic@example.com", "Basic-User-Password-123!")
+    standard_token, _ = sign_in(client, "basic@example.com", "Basic-User-Password-123!")
     assert client.get("/api/documents", headers=auth(standard_token)).json() == []
     uploaded = client.post(
         "/api/documents/upload",

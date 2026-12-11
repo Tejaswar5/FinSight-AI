@@ -8,7 +8,6 @@ import hashlib
 import hmac
 import json
 import secrets
-import uuid
 import re
 import time
 
@@ -17,7 +16,7 @@ from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Uploa
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -29,12 +28,12 @@ from .config import (
     APP_NAME,
     BOOTSTRAP_SECRET,
     CORS_ORIGINS,
+    JWT_SECRET,
     MAX_UPLOAD_MB,
     UPLOAD_DIR,
-    JWT_SECRET,
     MODEL_STORE_DIR,
 )
-from .database import Base, SessionLocal, engine, get_db, migrate_recovery_email_schema
+from .database import Base, SessionLocal, engine, get_db, migrate_super_admin_index
 from .documents import ingest_document, list_documents, search_documents
 from .finance import (
     detect_anomalies,
@@ -56,26 +55,20 @@ from .models import (
     AuditLog,
     AuthSession,
     Document,
-    EmailRecoveryProof,
     FinancialRecord,
     MLRun,
     Organization,
-    OTPChallenge,
+    PasswordRecoveryCredential,
     User,
 )
 from .reports import build_report
 from .schemas import (
     BootstrapRequest,
     ChatRequest,
-    EmailRecoveryRequest,
-    EmailRecoveryRevealRequest,
     LoginRequest,
-    OTPResendRequest,
-    OTPVerifyRequest,
+    PasswordRecoveryComplete,
     PasswordRecoveryRequest,
-    PasswordResetRequest,
     PasswordChange,
-    RecoveryEmailChangeRequest,
     RegisterRequest,
     ScenarioRequest,
     SentimentRequest,
@@ -103,16 +96,16 @@ from .security import (
     create_access_token,
     decode_access_token,
     hash_password,
+    normalize_login_identifier,
     validate_password,
     verify_password,
 )
-from .email_otp import EmailDeliveryError, send_otp_email, send_security_notification
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    migrate_recovery_email_schema(engine)
     Base.metadata.create_all(bind=engine)
+    migrate_super_admin_index(engine)
 
     with SessionLocal() as db:
         bootstrap_workspace(db)
@@ -145,7 +138,9 @@ app.add_middleware(
 
 security_scheme = HTTPBearer(auto_error=False)
 _login_attempts: dict[str, list[float]] = {}
-_recovery_attempts: dict[str, list[float]] = {}
+_registration_attempts: dict[str, list[float]] = {}
+_password_help_attempts: dict[str, list[float]] = {}
+_password_recovery_attempts: dict[str, list[float]] = {}
 
 
 def get_default_organization(db: Session) -> Organization:
@@ -308,9 +303,12 @@ def require_admin(
 
 
 def user_payload(user: User) -> dict:
+    is_email = "@" in user.email
     return {
         "id": user.id,
-        "email": user.email,
+        "identifier": user.email,
+        "email": user.email if is_email else None,
+        "username": None if is_email else user.email,
         "full_name": user.full_name,
         "role": user.role,
         "is_active": user.is_active,
@@ -369,6 +367,13 @@ def validate_email(email: str) -> str:
         )
 
     return normalized
+
+
+def validate_login_identifier(value: str) -> str:
+    try:
+        return normalize_login_identifier(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/auth/bootstrap-status")
@@ -479,480 +484,157 @@ def bootstrap_admin(
     }
 
 
-# ============================================================
-# EMAIL OTP AUTHENTICATION
-# ============================================================
+def _limit_requests(
+    attempts_by_key: dict[str, list[float]],
+    key: str,
+    *,
+    limit: int,
+    window_seconds: int,
+    detail: str,
+) -> None:
+    now = time.monotonic()
+    attempts = [stamp for stamp in attempts_by_key.get(key, []) if now - stamp < window_seconds]
+    if len(attempts) >= limit:
+        attempts_by_key[key] = attempts
+        raise HTTPException(status_code=429, detail=detail)
+    attempts.append(now)
+    attempts_by_key[key] = attempts
 
-def _otp_digest(challenge_id: str, code: str) -> str:
-    return hmac.new(
-        JWT_SECRET.encode("utf-8"),
-        f"{challenge_id}:{code}".encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
+
+def _request_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 
 def _utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
-
     return value.astimezone(timezone.utc)
 
 
-def _issue_otp(
-    db: Session,
-    email: str,
-    purpose: str,
-    *,
-    full_name: str | None = None,
-    password_hash: str | None = None,
-    user_id: int | None = None,
-) -> dict:
-    now = datetime.now(timezone.utc)
-
-    previous_query = select(OTPChallenge).where(
-        OTPChallenge.email == email,
-        OTPChallenge.purpose == purpose,
-        OTPChallenge.consumed_at.is_(None),
-    )
-    if user_id is None:
-        previous_query = previous_query.where(OTPChallenge.user_id.is_(None))
-    else:
-        previous_query = previous_query.where(OTPChallenge.user_id == user_id)
-    previous = db.scalars(previous_query).all()
-
-    if any(
-        (now - _utc(item.last_sent_at)).total_seconds() < 60
-        for item in previous
-    ):
-        raise HTTPException(
-            status_code=429,
-            detail="Please wait 60 seconds before requesting another code.",
-        )
-
-    challenge_id = uuid.uuid4().hex
-    code = f"{secrets.randbelow(1_000_000):06d}"
-
-    challenge = OTPChallenge(
-        id=challenge_id,
-        email=email,
-        purpose=purpose,
-        full_name=full_name,
-        password_hash=password_hash,
-        user_id=user_id,
-        code_hash=_otp_digest(challenge_id, code),
-        attempts=0,
-        expires_at=now + timedelta(minutes=5),
-        created_at=now,
-        last_sent_at=now,
-    )
-
-    try:
-        # Send email before invalidating previous challenges.
-        send_otp_email(email, code, purpose)
-
-        for item in previous:
-            item.consumed_at = now
-
-        db.add(challenge)
-        db.commit()
-
-    except EmailDeliveryError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=503,
-            detail=str(exc),
-        )
-
-    except Exception:
-        db.rollback()
-        raise
-
-    return {
-        "message": "A verification code has been sent to your email address.",
-        "challenge_id": challenge_id,
-        "expires_in_seconds": 300,
-        "resend_after_seconds": 60,
-    }
+def _recovery_credential_digest(credential: str) -> str:
+    return hmac.new(
+        JWT_SECRET.encode("utf-8"),
+        credential.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
 
 
-def _consume_otp(
-    db: Session,
-    challenge_id: str,
-    code: str,
-    expected_purposes: set[str],
-) -> tuple[OTPChallenge, datetime]:
-    challenge = db.get(OTPChallenge, challenge_id)
-    now = datetime.now(timezone.utc)
-
-    if (
-        challenge is None
-        or challenge.consumed_at is not None
-        or challenge.purpose not in expected_purposes
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="This verification request is invalid. Start again.",
-        )
-
-    if _utc(challenge.expires_at) <= now:
-        challenge.consumed_at = now
-        db.commit()
-        raise HTTPException(
-            status_code=400,
-            detail="This code has expired. Request a new one.",
-        )
-
-    if challenge.attempts >= 5:
-        challenge.consumed_at = now
-        db.commit()
-        raise HTTPException(
-            status_code=429,
-            detail="Too many incorrect codes. Start again.",
-        )
-
-    if not hmac.compare_digest(
-        challenge.code_hash,
-        _otp_digest(challenge.id, code),
-    ):
-        challenge.attempts += 1
-        if challenge.attempts >= 5:
-            challenge.consumed_at = now
-        db.commit()
-        raise HTTPException(
-            status_code=400,
-            detail="The verification code is incorrect.",
-        )
-
-    challenge.consumed_at = now
-    return challenge, now
-
-
-def _mask_email(email: str) -> str:
-    local, separator, domain = email.partition("@")
-    if not separator:
-        return "•••"
-    visible = local[:1]
-    return f"{visible}{'*' * min(max(len(local) - 1, 2), 5)}@{domain}"
-
-
-def _limit_recovery_requests(request: Request) -> None:
-    client_ip = request.client.host if request.client else "unknown"
-    now = time.monotonic()
-    attempts = [
-        stamp
-        for stamp in _recovery_attempts.get(client_ip, [])
-        if now - stamp < 60
-    ]
-    if len(attempts) >= 10:
-        raise HTTPException(
-            status_code=429,
-            detail="Too many recovery requests. Try again in one minute.",
-        )
-    attempts.append(now)
-    _recovery_attempts[client_ip] = attempts
-
-
-def _recovery_start_response(challenge_id: str | None = None) -> dict:
-    return {
-        "message": (
-            "If the address is eligible, a verification code has been sent."
-        ),
-        "challenge_id": challenge_id or uuid.uuid4().hex,
-        "expires_in_seconds": 300,
-        "resend_after_seconds": 60,
-    }
-
-
-def _create_dummy_recovery_challenge(
-    db: Session,
-    email: str,
-    purpose: str,
-) -> str:
-    now = datetime.now(timezone.utc)
-    challenge_id = uuid.uuid4().hex
-    code = f"{secrets.randbelow(1_000_000):06d}"
-    db.add(
-        OTPChallenge(
-            id=challenge_id,
-            email=email,
-            purpose=purpose,
-            user_id=None,
-            code_hash=_otp_digest(challenge_id, code),
-            attempts=0,
-            expires_at=now + timedelta(minutes=5),
-            created_at=now,
-            last_sent_at=now,
-        )
-    )
-    db.commit()
-    return challenge_id
-
-
-def _get_or_create_dummy_recovery_challenge(
-    db: Session,
-    email: str,
-    purpose: str,
-) -> str:
-    now = datetime.now(timezone.utc)
-    existing = db.scalar(
-        select(OTPChallenge)
-        .where(
-            OTPChallenge.email == email,
-            OTPChallenge.purpose == purpose,
-            OTPChallenge.user_id.is_(None),
-            OTPChallenge.consumed_at.is_(None),
-        )
-        .order_by(OTPChallenge.created_at.desc())
-        .limit(1)
-    )
-    if (
-        existing is not None
-        and (now - _utc(existing.last_sent_at)).total_seconds() < 60
-    ):
-        return existing.id
-    return _create_dummy_recovery_challenge(db, email, purpose)
-
-
-def _start_recovery_otp(
-    db: Session,
-    email: str,
-    purpose: str,
-    request: Request,
-    *,
-    user_id: int | None = None,
-) -> dict:
-    _limit_recovery_requests(request)
-    try:
-        result = _issue_otp(
-            db,
-            email,
-            purpose,
-            user_id=user_id,
-        )
-    except HTTPException as exc:
-        if exc.status_code == 429:
-            if user_id is not None:
-                active_id = db.scalar(
-                    select(OTPChallenge.id)
-                    .where(
-                        OTPChallenge.email == email,
-                        OTPChallenge.purpose == purpose,
-                        OTPChallenge.user_id == user_id,
-                        OTPChallenge.consumed_at.is_(None),
-                    )
-                    .order_by(OTPChallenge.created_at.desc())
-                    .limit(1)
-                )
-                if active_id:
-                    return _recovery_start_response(active_id)
-            return _recovery_start_response(
-                _get_or_create_dummy_recovery_challenge(db, email, purpose)
-            )
-        if exc.status_code == 503:
-            raise HTTPException(
-                status_code=503,
-                detail="Recovery email delivery is temporarily unavailable. Try again later.",
-            ) from exc
-        raise
-    return _recovery_start_response(result["challenge_id"])
-
-
-@app.post("/api/auth/register", status_code=202)
+@app.post("/api/auth/register", status_code=201)
 def register(
     payload: RegisterRequest,
     request: Request,
     db: Session = Depends(get_db),
 ):
-    email = validate_email(payload.email)
-
-    org = get_default_organization(db)
-
-    if db.scalar(
+    _limit_requests(
+        _registration_attempts,
+        _request_ip(request),
+        limit=30,
+        window_seconds=3600,
+        detail="Too many registration requests. Try again later.",
+    )
+    identifier = validate_login_identifier(
+        payload.identifier or payload.email or ""
+    )
+    organization = get_default_organization(db)
+    active_admin_id = db.scalar(
         select(User.id).where(
-            User.organization_id == org.id,
-            User.email == email,
+            User.organization_id == organization.id,
+            User.role == "admin",
+            User.is_active.is_(True),
         )
-    ):
+    )
+    if active_admin_id is None:
         raise HTTPException(
-            status_code=409,
-            detail="An account with this email already exists.",
+            status_code=503,
+            detail="Workspace registration is unavailable. Contact the workspace owner.",
         )
 
     try:
         password_hash = hash_password(payload.password)
     except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    existing_user = db.scalar(
+        select(User.id).where(
+            User.organization_id == organization.id,
+            User.email == identifier,
+        )
+    )
+    if existing_user is not None:
         raise HTTPException(
-            status_code=422,
-            detail=str(exc),
+            status_code=409,
+            detail="That username or email address is already in use.",
         )
 
-    return _issue_otp(
-        db,
-        email,
-        "register",
-        full_name=payload.full_name.strip(),
+    full_name = (payload.full_name or identifier.split("@", 1)[0]).strip()
+    if len(full_name) < 2:
+        full_name = "FinSight User"
+    user = User(
+        organization_id=organization.id,
+        email=identifier,
+        full_name=full_name[:120],
         password_hash=password_hash,
+        role="user",
+        is_active=True,
     )
+    db.add(user)
+    try:
+        db.flush()
+        db.add(
+            AuditLog(
+                organization_id=organization.id,
+                action="account.registered",
+                target_type="user",
+                target_id=str(user.id),
+                detail="Self-registration completed.",
+            )
+        )
+        db.commit()
+        db.refresh(user)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="That username or email address is already in use.",
+        ) from exc
+
+    return {
+        "message": "Account created. You can sign in now.",
+        "user": user_payload(user),
+    }
 
 
-@app.post("/api/auth/login", status_code=202)
+@app.post("/api/auth/login")
 def login(
     payload: LoginRequest,
     request: Request,
     db: Session = Depends(get_db),
 ):
-    client_ip = (
-        request.client.host
-        if request.client
-        else "unknown"
+    ip = _request_ip(request)
+    _limit_requests(
+        _login_attempts,
+        ip,
+        limit=10,
+        window_seconds=60,
+        detail="Too many sign-in attempts. Try again in one minute.",
     )
-
-    now = time.monotonic()
-
-    attempts = [
-        stamp
-        for stamp in _login_attempts.get(client_ip, [])
-        if now - stamp < 60
-    ]
-
-    if len(attempts) >= 10:
-        raise HTTPException(
-            status_code=429,
-            detail="Too many sign-in attempts. Try again in one minute.",
-        )
-
-    attempts.append(now)
-    _login_attempts[client_ip] = attempts
-
-    org = get_default_organization(db)
-    email = validate_email(payload.email)
-
+    identifier = validate_login_identifier(
+        payload.identifier or payload.email or ""
+    )
+    organization = get_default_organization(db)
     user = db.scalar(
         select(User).where(
-            User.organization_id == org.id,
-            User.email == email,
+            User.organization_id == organization.id,
+            User.email == identifier,
         )
     )
+    if user is None or not verify_password(payload.password, user.password_hash) or not user.is_active:
+        raise HTTPException(status_code=401, detail="Username/email or password is incorrect.")
 
-    if user is None or not verify_password(
-        payload.password,
-        user.password_hash,
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="Email or password is incorrect.",
-        )
-
-    if not user.is_active:
-        raise HTTPException(
-            status_code=403,
-            detail="This account is inactive. Contact your administrator.",
-        )
-
-    _login_attempts.pop(client_ip, None)
-
-    return _issue_otp(
-        db,
-        email,
-        "login",
-        user_id=user.id,
-    )
-
-
-@app.post("/api/auth/otp/verify")
-def verify_otp(
-    payload: OTPVerifyRequest,
-    db: Session = Depends(get_db),
-):
-    challenge, now = _consume_otp(
-        db,
-        payload.challenge_id,
-        payload.code,
-        {"register", "login"},
-    )
-    org = get_default_organization(db)
-
-    if challenge.purpose == "register":
-
-        if not challenge.full_name or not challenge.password_hash:
-            db.commit()
-
-            raise HTTPException(
-                status_code=400,
-                detail="Registration request is incomplete. Start again.",
-            )
-
-        existing_user = db.scalar(
-            select(User.id).where(
-                User.organization_id == org.id,
-                User.email == challenge.email,
-            )
-        )
-
-        if existing_user:
-            db.commit()
-
-            raise HTTPException(
-                status_code=409,
-                detail="An account with this email already exists.",
-            )
-
-        user = User(
-            organization_id=org.id,
-            email=challenge.email,
-            full_name=challenge.full_name,
-            password_hash=challenge.password_hash,
-            role="user",
-            is_active=True,
-        )
-
-        db.add(user)
-        db.flush()
-
-        add_audit(
-            db,
-            user,
-            "account.registered",
-            "user",
-            str(user.id),
-            "Email address verified during registration.",
-        )
-
-    elif challenge.purpose == "login":
-
-        user = (
-            db.get(User, challenge.user_id)
-            if challenge.user_id
-            else None
-        )
-
-        if (
-            user is None
-            or not user.is_active
-            or user.email != challenge.email
-        ):
-            db.commit()
-
-            raise HTTPException(
-                status_code=401,
-                detail="This account is unavailable. Sign in again.",
-            )
-
-        user.last_login_at = now
-
-    else:
-        db.commit()
-
-        raise HTTPException(
-            status_code=400,
-            detail="Unknown verification request. Start again.",
-        )
-
+    _login_attempts.pop(ip, None)
+    user.last_login_at = datetime.now(timezone.utc)
     token, expires = issue_access_token(db, user)
-
     db.commit()
-    db.refresh(user)
-
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -961,398 +643,225 @@ def verify_otp(
     }
 
 
-@app.post("/api/auth/otp/resend")
-def resend_otp(
-    payload: OTPResendRequest,
-    db: Session = Depends(get_db),
+@app.post("/api/auth/password/forgot", status_code=202)
+def request_password_recovery_instructions(
+    payload: PasswordRecoveryRequest,
+    request: Request,
 ):
-    challenge = db.get(
-        OTPChallenge,
-        payload.challenge_id,
+    _limit_requests(
+        _password_help_attempts,
+        _request_ip(request),
+        limit=20,
+        window_seconds=60,
+        detail="Too many recovery requests. Try again in one minute.",
     )
-
-    now = datetime.now(timezone.utc)
-
-    if (
-        challenge is None
-        or challenge.consumed_at is not None
-        or _utc(challenge.expires_at) <= now
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="This verification request has expired. Start again.",
-        )
-
-    if (
-        now - _utc(challenge.last_sent_at)
-    ).total_seconds() < 60:
-        raise HTTPException(
-            status_code=429,
-            detail="Please wait 60 seconds between code requests.",
-        )
-
-    if challenge.attempts >= 5:
-        raise HTTPException(
-            status_code=429,
-            detail="Too many incorrect codes. Start again.",
-        )
-
-    code = f"{secrets.randbelow(1_000_000):06d}"
-    is_recovery = challenge.purpose in {"password_reset", "forgot_email"}
-    should_deliver = not is_recovery or challenge.user_id is not None
-    if should_deliver:
-        try:
-            # Deliver the new code before modifying the existing challenge.
-            send_otp_email(
-                challenge.email,
-                code,
-                challenge.purpose,
-            )
-        except EmailDeliveryError as exc:
-            db.rollback()
-            raise HTTPException(
-                status_code=503,
-                detail=str(exc),
-            ) from exc
-
-    challenge.code_hash = _otp_digest(
-        challenge.id,
-        code,
-    )
-
-    challenge.attempts = 0
-    challenge.last_sent_at = now
-    challenge.expires_at = now + timedelta(minutes=5)
-
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-
+    validate_login_identifier(payload.identifier or payload.email or "")
     return {
         "message": (
-            "If the address is eligible, a new verification code has been sent."
-            if is_recovery
-            else "A new verification code has been sent."
-        ),
-        "expires_in_seconds": 300,
-        "resend_after_seconds": 60,
+            "Contact your workspace administrator to verify your identity and "
+            "request a password recovery credential. This request does not "
+            "reveal account status."
+        )
     }
 
 
-@app.post("/api/auth/password/forgot", status_code=202)
-def request_password_reset(
-    payload: PasswordRecoveryRequest,
+@app.post("/api/admin/users/{user_id}/password-recovery", status_code=201)
+def issue_password_recovery_credential(
+    user_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    _limit_requests(
+        _password_recovery_attempts,
+        f"admin:{admin.id}",
+        limit=10,
+        window_seconds=60,
+        detail="Too many recovery credentials have been issued. Try again later.",
+    )
+    _limit_requests(
+        _password_recovery_attempts,
+        f"ip:{_request_ip(request)}",
+        limit=20,
+        window_seconds=60,
+        detail="Too many recovery requests. Try again in one minute.",
+    )
+    target = db.scalar(
+        select(User).where(
+            User.id == user_id,
+            User.organization_id == admin.organization_id,
+        )
+    )
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if target.role == "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Super administrator recovery must use the local server-side procedure.",
+        )
+    if not target.is_active:
+        raise HTTPException(
+            status_code=409,
+            detail="Activate the account before issuing a recovery credential.",
+        )
+
+    now = datetime.now(timezone.utc)
+    recent_issues = db.scalar(
+        select(func.count(PasswordRecoveryCredential.credential_hash)).where(
+            PasswordRecoveryCredential.user_id == target.id,
+            PasswordRecoveryCredential.issued_by_user_id == admin.id,
+            PasswordRecoveryCredential.created_at >= now - timedelta(minutes=15),
+        )
+    ) or 0
+    if recent_issues >= 3:
+        raise HTTPException(
+            status_code=429,
+            detail="Recovery issuance limit reached for this account. Try again later.",
+        )
+
+    credential = secrets.token_urlsafe(32)
+    db.execute(
+        update(PasswordRecoveryCredential)
+        .where(
+            PasswordRecoveryCredential.user_id == target.id,
+            PasswordRecoveryCredential.consumed_at.is_(None),
+        )
+        .values(consumed_at=now)
+    )
+    db.add(
+        PasswordRecoveryCredential(
+            credential_hash=_recovery_credential_digest(credential),
+            user_id=target.id,
+            issued_by_user_id=admin.id,
+            attempts=0,
+            expires_at=now + timedelta(minutes=15),
+            created_at=now,
+        )
+    )
+    add_audit(
+        db,
+        admin,
+        "user.password_recovery_issued",
+        "user",
+        str(target.id),
+        "One-time recovery credential issued; expires in 15 minutes.",
+    )
+    db.commit()
+    return {
+        "recovery_credential": credential,
+        "expires_in_seconds": 900,
+        "message": (
+            "Show this credential to the user once, preferably in person. "
+            "It will not be stored or shown again."
+        ),
+    }
+
+
+@app.post("/api/auth/password/recover")
+def complete_password_recovery(
+    payload: PasswordRecoveryComplete,
     request: Request,
     db: Session = Depends(get_db),
 ):
-    email = validate_email(payload.email)
-    organization = get_default_organization(db)
-    user = db.scalar(
-        select(User).where(
-            User.organization_id == organization.id,
-            User.email == email,
-            User.is_active.is_(True),
+    _limit_requests(
+        _password_recovery_attempts,
+        f"ip:{_request_ip(request)}",
+        limit=10,
+        window_seconds=60,
+        detail="Too many recovery attempts. Try again in one minute.",
+    )
+    identifier = validate_login_identifier(
+        payload.identifier or payload.email or ""
+    )
+    try:
+        validate_password(payload.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    digest = _recovery_credential_digest(payload.recovery_credential)
+    now = datetime.now(timezone.utc)
+    credential = db.scalar(
+        select(PasswordRecoveryCredential)
+        .where(PasswordRecoveryCredential.credential_hash == digest)
+        .with_for_update()
+    )
+    invalid_detail = "Recovery credential is invalid or expired. Contact your workspace administrator."
+    if (
+        credential is None
+        or credential.consumed_at is not None
+        or credential.attempts >= 5
+        or _utc(credential.expires_at) <= now
+    ):
+        raise HTTPException(status_code=400, detail=invalid_detail)
+
+    user = db.get(User, credential.user_id)
+    if (
+        user is None
+        or user.email != identifier
+        or not user.is_active
+        or user.role == "admin"
+    ):
+        next_attempts = credential.attempts + 1
+        values = {"attempts": next_attempts}
+        if next_attempts >= 5:
+            values["consumed_at"] = now
+        updated = db.execute(
+            update(PasswordRecoveryCredential)
+            .where(
+                PasswordRecoveryCredential.credential_hash == digest,
+                PasswordRecoveryCredential.consumed_at.is_(None),
+                PasswordRecoveryCredential.attempts == credential.attempts,
+                PasswordRecoveryCredential.expires_at > now,
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
         )
-    )
-    if user is None:
-        _limit_recovery_requests(request)
-        return _recovery_start_response(
-            _get_or_create_dummy_recovery_challenge(db, email, "password_reset")
-        )
+        if updated.rowcount:
+            db.commit()
+        else:
+            db.rollback()
+        raise HTTPException(status_code=400, detail=invalid_detail)
 
-    destination = (
-        user.recovery_email
-        if user.recovery_email_verified and user.recovery_email
-        else user.email
-    )
-    return _start_recovery_otp(
-        db,
-        destination,
-        "password_reset",
-        request,
-        user_id=user.id,
-    )
-
-
-@app.post("/api/auth/password/reset")
-def reset_password(
-    payload: PasswordResetRequest,
-    db: Session = Depends(get_db),
-):
     try:
         password_hash = hash_password(payload.new_password)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    challenge, _now = _consume_otp(
-        db,
-        payload.challenge_id,
-        payload.code,
-        {"password_reset"},
+    claimed = db.execute(
+        update(PasswordRecoveryCredential)
+        .where(
+            PasswordRecoveryCredential.credential_hash == digest,
+            PasswordRecoveryCredential.consumed_at.is_(None),
+            PasswordRecoveryCredential.attempts < 5,
+            PasswordRecoveryCredential.expires_at > now,
+        )
+        .values(consumed_at=now)
+        .execution_options(synchronize_session=False)
     )
-    user = db.get(User, challenge.user_id) if challenge.user_id else None
-    if (
-        user is None
-        or not user.is_active
-        or (
-            challenge.email != user.email
-            and not (
-                user.recovery_email_verified
-                and challenge.email == user.recovery_email
-            )
-        )
-    ):
-        db.commit()
-        raise HTTPException(
-            status_code=400,
-            detail="This verification request is invalid. Start again.",
-        )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=invalid_detail)
 
     user.password_hash = password_hash
     revoked = revoke_user_sessions(db, user.id)
-    add_audit(
-        db,
-        user,
-        "password.reset",
-        "user",
-        str(user.id),
-        f"Password reset; {revoked} sessions revoked.",
-    )
-    db.commit()
-
-    notification_sent = True
-    try:
-        send_security_notification(
-            user.email,
-            "Your FinSight AI password was reset",
-            "Your FinSight AI password was reset. All active sessions were signed out. "
-            "If you did not make this change, contact your workspace administrator.",
-        )
-    except EmailDeliveryError:
-        notification_sent = False
-
-    return {
-        "message": (
-            "Password reset successfully. All active sessions were signed out."
-            if notification_sent
-            else "Password reset successfully, but the security notification could not be delivered."
-        ),
-        "notification_sent": notification_sent,
-    }
-
-
-@app.post("/api/auth/email/forgot", status_code=202)
-def request_email_recovery(
-    payload: EmailRecoveryRequest,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    recovery_email = validate_email(payload.recovery_email)
-    organization = get_default_organization(db)
-    user_id = db.scalar(
-        select(User.id).where(
-            User.organization_id == organization.id,
-            User.recovery_email == recovery_email,
-            User.recovery_email_verified.is_(True),
-            User.is_active.is_(True),
-        ).order_by(User.id).limit(1)
-    )
-    if user_id is None:
-        _limit_recovery_requests(request)
-        return _recovery_start_response(
-            _get_or_create_dummy_recovery_challenge(db, recovery_email, "forgot_email")
-        )
-
-    return _start_recovery_otp(
-        db,
-        recovery_email,
-        "forgot_email",
-        request,
-        user_id=user_id,
-    )
-
-
-@app.post("/api/auth/email/forgot/verify")
-def verify_email_recovery(
-    payload: OTPVerifyRequest,
-    db: Session = Depends(get_db),
-):
-    challenge, now = _consume_otp(
-        db,
-        payload.challenge_id,
-        payload.code,
-        {"forgot_email"},
-    )
-    organization = get_default_organization(db)
-    emails = db.scalars(
-        select(User.email).where(
-            User.organization_id == organization.id,
-            User.recovery_email == challenge.email,
-            User.recovery_email_verified.is_(True),
-            User.is_active.is_(True),
-        )
-    ).all()
-    if not emails:
-        db.commit()
-        raise HTTPException(
-            status_code=400,
-            detail="This verification request is invalid. Start again.",
-        )
-
-    proof_token = secrets.token_urlsafe(32)
     db.add(
-        EmailRecoveryProof(
-            token_hash=hashlib.sha256(proof_token.encode("utf-8")).hexdigest(),
-            recovery_email=challenge.email,
-            expires_at=now + timedelta(minutes=5),
+        AuditLog(
+            organization_id=user.organization_id,
+            actor_user_id=credential.issued_by_user_id,
+            action="user.password_recovery_completed",
+            target_type="user",
+            target_id=str(user.id),
+            detail=f"Password recovered; {revoked} sessions revoked.",
         )
     )
+    token, expires = issue_access_token(db, user)
     db.commit()
     return {
-        "proof_token": proof_token,
-        "masked_emails": [_mask_email(email) for email in emails],
-        "expires_in_seconds": 300,
-    }
-
-
-@app.post("/api/auth/email/forgot/reveal")
-def reveal_recovered_emails(
-    payload: EmailRecoveryRevealRequest,
-    db: Session = Depends(get_db),
-):
-    token_hash = hashlib.sha256(payload.proof_token.encode("utf-8")).hexdigest()
-    proof = db.get(EmailRecoveryProof, token_hash)
-    now = datetime.now(timezone.utc)
-    if (
-        proof is None
-        or proof.consumed_at is not None
-        or _utc(proof.expires_at) <= now
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="This recovery confirmation is invalid or expired. Verify your code again.",
-        )
-
-    proof.consumed_at = now
-    organization = get_default_organization(db)
-    emails = db.scalars(
-        select(User.email).where(
-            User.organization_id == organization.id,
-            User.recovery_email == proof.recovery_email,
-            User.recovery_email_verified.is_(True),
-            User.is_active.is_(True),
-        )
-    ).all()
-    if not emails:
-        db.commit()
-        raise HTTPException(
-            status_code=400,
-            detail="This recovery confirmation is invalid or expired. Verify your code again.",
-        )
-    db.commit()
-    return {"emails": emails}
-
-
-@app.get("/api/auth/recovery-email")
-def recovery_email_status(user: User = Depends(get_current_user)):
-    verified = user.recovery_email_verified and bool(user.recovery_email)
-    return {
-        "verified": verified,
-        "masked_email": _mask_email(user.recovery_email) if verified else None,
-    }
-
-
-@app.post("/api/auth/recovery-email", status_code=202)
-def request_recovery_email_change(
-    payload: RecoveryEmailChangeRequest,
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    if not verify_password(payload.current_password, user.password_hash):
-        raise HTTPException(status_code=400, detail="Current password is incorrect.")
-
-    recovery_email = validate_email(payload.recovery_email)
-    if recovery_email == user.email:
-        raise HTTPException(
-            status_code=422,
-            detail="Use an address different from your sign-in email.",
-        )
-    if user.recovery_email_verified and user.recovery_email == recovery_email:
-        raise HTTPException(
-            status_code=409,
-            detail="This recovery email is already verified.",
-        )
-
-    return _issue_otp(
-        db,
-        recovery_email,
-        "recovery_change",
-        user_id=user.id,
-    )
-
-
-@app.post("/api/auth/recovery-email/verify")
-def verify_recovery_email_change(
-    payload: OTPVerifyRequest,
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    challenge, _now = _consume_otp(
-        db,
-        payload.challenge_id,
-        payload.code,
-        {"recovery_change"},
-    )
-    if challenge.user_id != user.id or challenge.email == user.email:
-        db.commit()
-        raise HTTPException(
-            status_code=400,
-            detail="This verification request is invalid. Start again.",
-        )
-
-    old_recovery_email = (
-        user.recovery_email
-        if user.recovery_email_verified
-        else None
-    )
-    user.recovery_email = challenge.email
-    user.recovery_email_verified = True
-    add_audit(
-        db,
-        user,
-        "recovery_email.changed",
-        "user",
-        str(user.id),
-        "Recovery email changed and verified.",
-    )
-    db.commit()
-
-    recipients = {user.email, challenge.email}
-    if old_recovery_email:
-        recipients.add(old_recovery_email)
-    notification_sent = True
-    for recipient in recipients:
-        try:
-            send_security_notification(
-                recipient,
-                "Your FinSight AI recovery email changed",
-                "A recovery email for your FinSight AI account was changed. "
-                "If you did not make this change, contact your workspace administrator.",
-            )
-        except EmailDeliveryError:
-            notification_sent = False
-
-    return {
-        "message": (
-            "Recovery email verified."
-            if notification_sent
-            else "Recovery email verified, but a security notification could not be delivered."
-        ),
-        "notification_sent": notification_sent,
-        "verified": True,
-        "masked_email": _mask_email(challenge.email),
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_at": expires.isoformat(),
+        "user": user_payload(user),
+        "message": "Password reset successfully. All previous sessions have been revoked.",
     }
 
 
@@ -2225,7 +1734,7 @@ def create_user(
         email=email,
         full_name=payload.full_name.strip(),
         password_hash=password_hash,
-        role=payload.role,
+        role="user",
         is_active=True,
     )
 
@@ -2240,7 +1749,7 @@ def create_user(
             "user.created",
             "user",
             str(new_user.id),
-            f"{email}; role={payload.role}",
+            f"{email}; role=user",
         )
 
         db.commit()
@@ -2291,10 +1800,7 @@ def update_user(
             detail="You cannot deactivate your own administrator account.",
         )
 
-    if (
-        target.role == "admin"
-        and changes.get("role") == "user"
-    ):
+    if target.role == "admin" and changes.get("is_active") is False:
         admin_count = (
             db.scalar(
                 select(func.count(User.id)).where(
@@ -2310,8 +1816,7 @@ def update_user(
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    "The workspace must retain at least one "
-                    "active administrator."
+                    "The workspace must retain its active super administrator."
                 ),
             )
 

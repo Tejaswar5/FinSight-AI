@@ -72,32 +72,15 @@ LLM_MODEL=openai/gpt-oss-120b
 Or select `openai` and configure `OPENAI_API_KEY`; the default is `gpt-6-luna`. You may override either provider model with `LLM_MODEL`. Do not commit `.env`. When a hosted provider is enabled, the question, deterministic analytics payload and retrieved document excerpts are sent to that provider. Review your organization's data-sharing policy before enabling it.
 
 
-## Email verification (Gmail OTP)
+## Password authentication and account recovery
 
-Public registration now requires a six-digit email verification code. Every password-based sign-in for existing users (including administrator-created users) also requires a fresh email code before a session token is issued. Codes expire after five minutes, are single-use, are stored as keyed hashes, and allow at most five verification attempts. A 60-second resend/request cooldown is enforced. The one-time first-administrator bootstrap remains a separate setup-key-protected operation; subsequent administrator sign-ins use OTP.
+Sign in with a username or email address and password; no external email service or verification code is used. After the first administrator bootstraps the workspace, anyone can register an ordinary user account and sign in immediately. Registration asks for a username or email address, password and password confirmation. Administrators are not involved in activating ordinary registrations.
 
-The sign-in screen also supports password reset and sign-in-email recovery. Password-reset codes go to a verified recovery address when available, otherwise to the registered email. Recovering a forgotten sign-in email requires a separately verified recovery address; the login email is shown only after the recovery code is confirmed. Signed-in users can add or change a recovery address from **Account security** after re-entering their password and verifying the new address. Password reset revokes active sessions. Recovery start messages do not disclose whether an address is registered.
+The login screen's password-help action always gives the same instructions and does not reveal whether an account exists. Users must contact their workspace administrator and verify their identity out of band. An authenticated administrator can issue a random, one-time recovery credential for an active workspace user. The credential is displayed once to the administrator for secure handoff, stored only as an HMAC hash, expires after 15 minutes, and allows at most five failed identity checks. The user must enter it with their username/email and a new password. Successful recovery revokes previous sessions.
 
-The API automatically adds the nullable recovery-email fields to an existing `users` table and creates a short-lived recovery-proof table. This is additive; existing user and financial records are preserved.
+The workspace has exactly one protected active super administrator. Administrators cannot promote users or recover their own account through the API. If the existing super administrator is locked out, use the local SQLite recovery procedure in [docs/OPERATIONS.md](docs/OPERATIONS.md). The utility lists existing admins without password hashes, asks you to select and confirm the existing account, and lets you change its login identifier and password without echoing the password. It preserves the same user ID, workspace and role, revokes existing sessions, and writes an audit event. Do not recreate the database or delete users to recover access.
 
-To enable delivery through Gmail:
-
-1. Use a Google account with 2-Step Verification enabled.
-2. Create a Google **App Password** for FinSight. Do not use your normal Google account password.
-3. In the private project-root `.env` file, set:
-
-```dotenv
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_USER=your-sending-account@gmail.com
-SMTP_APP_PASSWORD=your-16-character-google-app-password
-SMTP_FROM_EMAIL=your-sending-account@gmail.com
-```
-
-4. Keep `.env` private and never commit or paste the App Password into issues or chat.
-5. Restart/rebuild the backend so the container receives the new environment values. Gmail SMTP requires outbound network access.
-
-If SMTP is not configured or Gmail rejects delivery, registration/login OTP requests return a clear service error and do not issue a session. OTP delivery is not simulated in production.
+The existing unique `users.email` database column stores each normalized login identifier, which may be an email address or username. This avoids a user-table rebuild and preserves existing email accounts. FinSight does not verify addresses or send email. Existing legacy authentication schema is left untouched by the additive database updates and is no longer used.
 
 ## Advanced AI/ML stack (optional)
 
@@ -159,16 +142,12 @@ Optional columns: `revenue`, `currency`. Numeric amounts must be finite and non-
 | GET | `/health` | Public | API/database health |
 | GET | `/api/auth/bootstrap-status` | Public | First-admin setup state |
 | POST | `/api/auth/bootstrap` | Public, one-time | Create first administrator |
-| POST | `/api/auth/login` | Public, rate-limited | Start password sign-in and email OTP |
+| POST | `/api/auth/login` | Public, rate-limited | Sign in with password |
 | GET | `/api/auth/me` | Signed-in | Current account and entitlements |
 | POST | `/api/auth/password` | Signed-in | Change password and revoke sessions |
-| POST | `/api/auth/password/forgot` | Public, rate-limited | Start account password recovery |
-| POST | `/api/auth/password/reset` | Public | Verify recovery code, change password and revoke sessions |
-| POST | `/api/auth/email/forgot` | Public, rate-limited | Start sign-in-email recovery through a verified recovery address |
-| POST | `/api/auth/email/forgot/verify` | Public | Verify the recovery code and issue a one-time reveal proof |
-| POST | `/api/auth/email/forgot/reveal` | Public | Reveal sign-in emails using a one-time proof |
-| GET/POST | `/api/auth/recovery-email` | Signed-in | View recovery status or request a verified-address change |
-| POST | `/api/auth/recovery-email/verify` | Signed-in | Verify the new recovery address |
+| POST | `/api/auth/register` | Public, rate-limited | Create an active ordinary user account |
+| POST | `/api/auth/password/forgot` | Public, rate-limited | Return generic administrator-assisted recovery instructions |
+| POST | `/api/auth/password/recover` | Public, rate-limited | Set a new password using an administrator-issued credential |
 | POST | `/api/auth/logout` | Signed-in | Revoke current server-side session |
 | GET | `/api/dashboard` | Signed-in | Workspace summary and exceptions |
 | GET | `/api/financials/summary` | Signed-in | Financial KPIs |
@@ -195,7 +174,8 @@ Optional columns: `revenue`, `currency`. Numeric amounts must be finite and non-
 | GET | `/api/reports/excel` | Signed-in | Download Excel report |
 | GET | `/api/admin/users` | Admin | List users |
 | POST | `/api/admin/users` | Admin | Create a workspace member |
-| PATCH | `/api/admin/users/{id}` | Admin | Change role or activation state |
+| PATCH | `/api/admin/users/{id}` | Admin | Activate or deactivate a user |
+| POST | `/api/admin/users/{id}/password-recovery` | Admin | Issue a one-time user recovery credential |
 | GET | `/api/admin/audit` | Admin | Recent administrative activity |
 | GET | `/api/admin/overview` | Admin | Workspace counts |
 
@@ -223,8 +203,10 @@ GitHub Actions runs backend tests, the frontend production build and Docker imag
 
 - Passwords are hashed with Argon2; no password is stored in plaintext.
 - JWT tokens are signed with a per-installation secret and each token has a server-side session record. Logout, password changes and account deactivation revoke sessions. Local setup generates a unique JWT secret and one-time bootstrap key. Production must provide a strong `JWT_SECRET` (at least 48 characters) and `BOOTSTRAP_SECRET` (at least 32 characters); the setup key is required only while creating the first administrator.
-- The first administrator bootstrap is one-time; production bootstrap additionally requires the private `BOOTSTRAP_SECRET`. Subsequent account creation requires an administrator token.
-- Administrator-role and active-account checks are performed server-side. All authenticated workspace members can use product features.
+- The first administrator bootstrap is one-time; production bootstrap additionally requires the private `BOOTSTRAP_SECRET`. Public self-registration is limited to ordinary users; administrator provisioning requires an authenticated administrator.
+- Administrator-role and active-account checks are performed server-side. All authenticated workspace members can use product features. User-management requests cannot assign or change roles; a partial unique index prevents more than one active administrator per workspace.
+- Public registration is available after the first administrator bootstraps the workspace. New accounts are immediately active and always receive the ordinary-user role. Public password-help responses do not disclose account existence.
+- User recovery credentials are cryptographically random, HMAC-hashed with the installation secret, short-lived, single-use, attempt-limited, and excluded from logs. Recovery revokes all prior sessions. The super administrator can only be recovered locally with the SQLite CLI.
 - User records, documents and audit log entries are filtered by workspace organization ID.
 - The login endpoint has a small in-memory IP throttle. Put a reverse proxy/WAF with durable rate limiting in front of any public deployment.
 - CORS is allow-listed; do not add `*` with credentials.

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
 
@@ -26,7 +26,12 @@ class User(Base):
         CheckConstraint("role IN ('admin','user')", name="ck_users_role"),
         CheckConstraint("plan IN ('standard','premium')", name="ck_users_plan"),
         UniqueConstraint("organization_id", "email", name="uq_user_org_email"),
-        Index("ix_users_recovery_email", "recovery_email", "recovery_email_verified"),
+        Index(
+            "uq_users_one_active_admin_per_org",
+            "organization_id",
+            unique=True,
+            sqlite_where=text("role = 'admin' AND is_active = 1"),
+        ).ddl_if(dialect="sqlite"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -38,8 +43,6 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    recovery_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
-    recovery_email_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     organization: Mapped[Organization] = relationship(back_populates="users")
 
 class FinancialRecord(Base):
@@ -92,28 +95,13 @@ class AuthSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
-class OTPChallenge(Base):
-    """Short-lived, single-use registration or login email verification challenge."""
-    __tablename__ = "otp_challenges"
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    purpose: Mapped[str] = mapped_column(String(16), nullable=False)
-    email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
-    full_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
-    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+class PasswordRecoveryCredential(Base):
+    """Hashed, one-time credential issued by the workspace administrator."""
+    __tablename__ = "password_recovery_credentials"
+    credential_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    issued_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    last_sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-
-class EmailRecoveryProof(Base):
-    """Short-lived, single-use proof for revealing a verified login email."""
-    __tablename__ = "email_recovery_proofs"
-    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    recovery_email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
