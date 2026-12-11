@@ -34,6 +34,8 @@ The scheduler runs one job per interval, requires six distinct periods for drift
 
 The SQLite database contains workspace accounts, financial records, document text, sessions and audit history. Store backups in a private location with access controls; never include `.env` in a public archive.
 
+The API startup applies an idempotent additive migration for recovery-email fields on legacy `users` tables and creates the recovery-proof table. It does not replace the database or rewrite existing account/financial rows. Still keep the normal private database backup before deploying application updates.
+
 For Docker Compose, run this from the project root. It stops only the API while copying the database and upload directory, then starts the API again even if copying fails. The backup is placed outside the project so it cannot be committed accidentally:
 
 ```powershell
@@ -63,12 +65,12 @@ Compose persists SQLite via `./backend/data:/app/data` and uses only backend + f
 ## Troubleshooting
 
 - `401`: sign in again; tokens expire according to `JWT_EXPIRE_MINUTES`.
-- `402`: premium route called by a standard user; an admin can change plan to `premium`.
+- Product features are available to all authenticated workspace members; dataset imports replace shared workspace data.
 - `403`: endpoint requires an administrator role.
 - `422` from transformer training: check selected metric and make sure there are at least eight distinct reporting periods for a neural Transformer. Auto mode uses the statistical baseline for shorter histories.
 - `404` from advanced forecast: no promoted neural model is available for the selected metric in this workspace. Train a candidate first; it must pass the promotion gate.
 - Sentiment endpoint `503`: install advanced dependencies and ensure Hugging Face model access is available.
 - Semantic retrieval falls back to lexical: check that Sentence Transformers and the selected vector backend are installed and the embedding model downloaded.
 - Scheduler enabled but not running: check APScheduler installation and the returned startup error.
-- Frontend proxy errors: verify API is running on `http://127.0.0.1:8000` and Vite on `http://localhost:5173`.
+- Frontend proxy errors: verify API is running and Vite on `http://localhost:5173`. Local FastAPI defaults to `http://127.0.0.1:8000`; when using the API behind the Compose frontend, set `VITE_API_PROXY_TARGET=http://127.0.0.1:3000` before starting Vite.
 - SQLite locked errors: ensure only one API worker is writing to the same SQLite file. Use PostgreSQL with migrations for multi-worker production.

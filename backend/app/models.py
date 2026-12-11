@@ -26,6 +26,7 @@ class User(Base):
         CheckConstraint("role IN ('admin','user')", name="ck_users_role"),
         CheckConstraint("plan IN ('standard','premium')", name="ck_users_plan"),
         UniqueConstraint("organization_id", "email", name="uq_user_org_email"),
+        Index("ix_users_recovery_email", "recovery_email", "recovery_email_verified"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -33,16 +34,13 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(20), default="user", nullable=False)
-    plan: Mapped[str] = mapped_column(String(20), default="standard", nullable=False)
+    legacy_plan: Mapped[str] = mapped_column("plan", String(20), default="standard", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    recovery_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    recovery_email_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     organization: Mapped[Organization] = relationship(back_populates="users")
-
-    @property
-    def has_premium_access(self) -> bool:
-        return self.role == "admin" or self.plan == "premium"
-
 
 class FinancialRecord(Base):
     __tablename__ = "financial_records"
@@ -108,6 +106,16 @@ class OTPChallenge(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EmailRecoveryProof(Base):
+    """Short-lived, single-use proof for revealing a verified login email."""
+    __tablename__ = "email_recovery_proofs"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    recovery_email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 

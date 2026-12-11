@@ -29,15 +29,17 @@ def test_admin_import_replaces_org_dataset(client):
     assert summary["actual"] == 120.0
 
 
-def test_standard_user_cannot_import(client):
+def test_workspace_user_can_replace_shared_dataset(client):
     admin_token, _ = bootstrap(client)
     created = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "limited@example.com", "full_name": "Limited User",
-        "password": "Limited-User-Password-123!", "role": "user", "plan": "premium",
+        "password": "Limited-User-Password-123!", "role": "user",
     }).json()
     token, _ = verified_login(client, "limited@example.com", "Limited-User-Password-123!")
     response = client.post("/api/financials/import", headers=auth(token), files={"file": ("finance.csv", b"department,category,period,budget,actual\nOps,Travel,Q1,10,11\n", "text/csv")})
-    assert response.status_code == 403
+    assert response.status_code == 200
+    assert response.json()["records"] == 1
+    assert response.json()["summary"]["budget"] == 10
 
 
 def test_import_rejects_missing_columns_and_negative_values(client):
@@ -164,15 +166,16 @@ def test_ml_studio_trains_backtests_and_persists_run(client):
     assert len(listed.json()[0]["forecast"]) == 3
 
 
-def test_ml_studio_is_premium_only(client):
+def test_ml_studio_is_available_to_workspace_users(client):
     admin_token, _ = bootstrap(client)
     client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "ml-standard@example.com", "full_name": "ML Standard",
-        "password": "ML-Standard-Password-123!", "role": "user", "plan": "standard",
+        "password": "ML-Standard-Password-123!", "role": "user",
     })
     token, _ = verified_login(client, "ml-standard@example.com", "ML-Standard-Password-123!")
-    assert client.post("/api/ml/forecast/run", headers=auth(token)).status_code == 402
-    assert client.get("/api/ml/anomalies", headers=auth(token)).status_code == 402
+    trained = client.post("/api/ml/forecast/run?metric=actual&periods=3", headers=auth(token))
+    assert trained.status_code == 200, trained.text
+    assert client.get("/api/ml/anomalies", headers=auth(token)).status_code == 200
 
 
 def test_ml_forecast_requires_three_distinct_periods(client):

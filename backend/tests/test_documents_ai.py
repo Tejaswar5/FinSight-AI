@@ -1,18 +1,18 @@
 from conftest import auth, bootstrap, verified_login
 
 
-def premium_user(client):
+def workspace_user(client):
     admin_token, _ = bootstrap(client)
     created = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "premium@example.com", "full_name": "Premium User",
-        "password": "Premium-User-Password-123!", "role": "user", "plan": "premium",
+        "password": "Premium-User-Password-123!", "role": "user",
     }).json()
     token, _ = verified_login(client, "premium@example.com", "Premium-User-Password-123!")
     return token
 
 
 def test_document_ingest_and_search(client):
-    token = premium_user(client)
+    token = workspace_user(client)
     text = b"Travel policy: all international travel above INR 100000 requires CFO approval. Department managers must attach receipts."
     uploaded = client.post("/api/documents/upload", headers=auth(token), files={"file": ("travel-policy.txt", text, "text/plain")})
     assert uploaded.status_code == 200, uploaded.text
@@ -23,7 +23,7 @@ def test_document_ingest_and_search(client):
     assert found.json()["results"][0]["source"] == "travel-policy.txt"
 
 
-def test_document_search_is_org_scoped_and_requires_premium(client, monkeypatch):
+def test_document_search_is_org_scoped_and_available_to_workspace_users(client, monkeypatch):
     from app.database import SessionLocal
     from app.models import Document, Organization
     from app.ml import hybrid_rag
@@ -49,11 +49,17 @@ def test_document_search_is_org_scoped_and_requires_premium(client, monkeypatch)
 
     standard = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "basic@example.com", "full_name": "Basic User",
-        "password": "Basic-User-Password-123!", "role": "user", "plan": "standard",
+        "password": "Basic-User-Password-123!", "role": "user",
     }).json()
     standard_token, _ = verified_login(client, "basic@example.com", "Basic-User-Password-123!")
-    assert client.get("/api/documents", headers=auth(standard_token)).status_code == 402
-    assert client.post("/api/documents/upload", headers=auth(standard_token), files={"file": ("doc.txt", b"approval policy", "text/plain")}).status_code == 402
+    assert client.get("/api/documents", headers=auth(standard_token)).json() == []
+    uploaded = client.post(
+        "/api/documents/upload",
+        headers=auth(standard_token),
+        files={"file": ("doc.txt", b"approval policy", "text/plain")},
+    )
+    assert uploaded.status_code == 200
+    assert client.get("/api/documents", headers=auth(standard_token)).json()[0]["filename"] == "doc.txt"
 
 
 def test_ai_status_does_not_expose_keys(client):
@@ -66,7 +72,7 @@ def test_ai_status_does_not_expose_keys(client):
 
 
 def test_chat_falls_back_to_deterministic_answer(client):
-    token = premium_user(client)
+    token = workspace_user(client)
     response = client.post("/api/chat", headers=auth(token), json={"question": "Summarize financial performance"})
     assert response.status_code == 200
     assert "budget" in response.json()["answer"].lower()

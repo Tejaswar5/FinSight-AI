@@ -15,16 +15,22 @@ from app.database import Base, engine
 from app.main import app
 
 sent_otp_messages = []
+sent_security_notifications = []
 
 def fake_send_otp_email(recipient, code, purpose):
     sent_otp_messages.append((recipient, code, purpose))
 
+def fake_send_security_notification(recipient, subject, body):
+    sent_security_notifications.append((recipient, subject, body))
 
 @pytest.fixture
 def client(monkeypatch):
     from app import main
     monkeypatch.setattr(main, "send_otp_email", fake_send_otp_email)
+    monkeypatch.setattr(main, "send_security_notification", fake_send_security_notification)
+    main._recovery_attempts.clear()
     sent_otp_messages.clear()
+    sent_security_notifications.clear()
     Base.metadata.drop_all(bind=engine)
     with TestClient(app) as test_client:
         yield test_client

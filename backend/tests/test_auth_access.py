@@ -8,7 +8,7 @@ def test_bootstrap_is_one_time_and_creates_admin(client):
 
     token, user = bootstrap(client)
     assert user["role"] == "admin"
-    assert user["has_premium_access"] is True
+    assert user["all_features_access"] is True
     assert client.get("/api/auth/bootstrap-status").json()["needs_admin_setup"] is False
 
     second = client.post("/api/auth/bootstrap", json={
@@ -56,13 +56,15 @@ def test_login_rate_limit_is_enforced_per_client_ip(client):
 def test_auth_required_for_financial_data(client):
     response = client.get("/api/financials/summary")
     assert response.status_code == 401
+    assert client.get("/api/forecast").status_code == 401
+    assert client.get("/api/documents").status_code == 401
 
 
-def test_standard_user_is_limited_to_core_analytics(client):
+def test_workspace_user_has_all_features_but_not_admin_controls(client):
     admin_token, _ = bootstrap(client)
     created = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "standard@example.com", "full_name": "Standard User",
-        "password": "Standard-User-Password-123!", "role": "user", "plan": "standard",
+        "password": "Standard-User-Password-123!", "role": "user",
     })
     assert created.status_code == 201, created.text
     user_token, _ = verified_login(client, "standard@example.com", "Standard-User-Password-123!")
@@ -71,33 +73,52 @@ def test_standard_user_is_limited_to_core_analytics(client):
     assert client.get("/api/financials/summary", headers=auth(user_token)).status_code == 200
     assert client.get("/api/financials/variance", headers=auth(user_token)).status_code == 200
     assert client.get("/api/financials/anomalies", headers=auth(user_token)).status_code == 200
-    assert client.get("/api/forecast", headers=auth(user_token)).status_code == 402
-    assert client.post("/api/scenario", headers=auth(user_token), json={"revenue": 1000}).status_code == 402
+    assert client.get("/api/forecast", headers=auth(user_token)).status_code == 200
+    assert client.post("/api/scenario", headers=auth(user_token), json={"revenue": 1000}).status_code == 200
+    assert client.get("/api/documents", headers=auth(user_token)).status_code == 200
+    assert client.get("/api/documents/search?q=budget", headers=auth(user_token)).status_code == 200
+    assert client.post(
+        "/api/chat",
+        headers=auth(user_token),
+        json={"question": "Summarize workspace financial performance"},
+    ).status_code == 200
+    assert client.get("/api/reports/excel", headers=auth(user_token)).status_code == 200
     assert client.get("/api/admin/users", headers=auth(user_token)).status_code == 403
+    assert client.get("/api/admin/overview", headers=auth(user_token)).status_code == 403
 
 
-def test_admin_can_create_premium_user_and_manage_plan(client):
+def test_plan_fields_are_rejected_by_user_management(client):
     admin_token, _ = bootstrap(client)
-    created = client.post("/api/admin/users", headers=auth(admin_token), json={
-        "email": "premium@example.com", "full_name": "Premium User",
-        "password": "Premium-User-Password-123!", "role": "user", "plan": "premium",
-    })
-    assert created.status_code == 201, created.text
-    assert created.json()["has_premium_access"] is True
-    token, _ = verified_login(client, "premium@example.com", "Premium-User-Password-123!")
-    assert client.get("/api/forecast", headers=auth(token)).status_code == 200
-    assert client.get("/api/admin/users", headers=auth(token)).status_code == 403
+    base = {
+        "email": "member@example.com",
+        "full_name": "Workspace Member",
+        "password": "Workspace-Member-Password-123!",
+        "role": "user",
+    }
+    create_with_plan = client.post(
+        "/api/admin/users",
+        headers=auth(admin_token),
+        json={**base, "plan": "premium"},
+    )
+    assert create_with_plan.status_code == 422
 
-    changed = client.patch(f"/api/admin/users/{created.json()['id']}", headers=auth(admin_token), json={"plan": "standard"})
-    assert changed.status_code == 200
-    assert changed.json()["has_premium_access"] is False
+    created = client.post("/api/admin/users", headers=auth(admin_token), json=base)
+    assert created.status_code == 201, created.text
+    token, _ = verified_login(client, "member@example.com", "Workspace-Member-Password-123!")
+    assert client.get("/api/forecast", headers=auth(token)).status_code == 200
+    update_with_plan = client.patch(
+        f"/api/admin/users/{created.json()['id']}",
+        headers=auth(admin_token),
+        json={"plan": "premium"},
+    )
+    assert update_with_plan.status_code == 422
 
 
 def test_inactive_user_cannot_continue_using_existing_token(client):
     admin_token, _ = bootstrap(client)
     created = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "pause@example.com", "full_name": "Paused User",
-        "password": "Paused-User-Password-123!", "role": "user", "plan": "premium",
+        "password": "Paused-User-Password-123!", "role": "user",
     }).json()
     user_token, _ = verified_login(client, "pause@example.com", "Paused-User-Password-123!")
     changed = client.patch(f"/api/admin/users/{created['id']}", headers=auth(admin_token), json={"is_active": False})
@@ -141,12 +162,13 @@ def test_logout_revokes_server_side_session(client):
     assert client.get("/api/auth/me", headers=auth(token)).status_code == 401
 
 
-def test_admin_overview_counts_admin_as_premium_entitled(client):
+def test_admin_overview_reports_workspace_records_without_plan_counts(client):
     token, _ = bootstrap(client)
     overview = client.get("/api/admin/overview", headers=auth(token))
     assert overview.status_code == 200
     assert overview.json()["users"] == 1
-    assert overview.json()["premium_users"] == 1
+    assert overview.json()["financial_records"] == 16
+    assert "premium_users" not in overview.json()
 
 
 def test_production_bootstrap_requires_one_time_setup_key(client, monkeypatch):

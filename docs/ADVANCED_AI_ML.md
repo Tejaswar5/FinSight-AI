@@ -40,7 +40,7 @@ Model references: [Finance embedding model card](https://huggingface.co/baconnie
 
 ## API
 
-All advanced endpoints require an authenticated Premium user (workspace admins are Premium by role):
+All advanced endpoints require a signed-in workspace account. Access to these endpoints is not restricted by account tier. Package-backed model capabilities still depend on the optional AI/ML dependencies:
 
 - `GET /api/ml/advanced/status` — installed package, GPU/CPU and scheduler status.
 - `POST /api/ml/advanced/train?metric=actual&periods=4&backend=auto` — train, chronologically validate, log and evaluate a model. `backend` accepts `auto`, `pytorch`, `tensorflow` or `baseline`.

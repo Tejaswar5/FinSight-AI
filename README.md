@@ -19,20 +19,16 @@ Runtime dependencies are installed only when you run the setup script. The norma
 
 ## Roles and access control
 
-| Capability | Administrator | Standard user | Premium user |
-|---|:---:|:---:|:---:|
-| Overview, financial summary, variance and anomaly monitoring | Yes | Yes | Yes |
-| Import/replace workspace financial dataset | Yes | No | No |
-| Statistical forecasting | Yes | No | Yes |
-| ML Studio (train/backtest, model registry, robust anomalies) | Yes | No | Yes |
-| Scenario studio | Yes | No | Yes |
-| Document upload and search | Yes | No | Yes |
-| AI copilot | Yes | No | Yes |
-| Excel report export | Yes | No | Yes |
-| Create/manage users and assign plans | Yes | No | No |
-| View workspace audit trail | Yes | No | No |
+| Capability | Administrator | Workspace member |
+|---|:---:|:---:|
+| Overview, financial summary, variance and anomaly monitoring | Yes | Yes |
+| Import/replace the shared workspace financial dataset | Yes | Yes |
+| Forecasting, ML Studio and scenario analysis | Yes | Yes |
+| Document upload, search and AI copilot | Yes | Yes |
+| Excel report export | Yes | Yes |
+| Create/manage users and view the audit trail | Yes | No |
 
-Administrators always receive premium capability access, even if their stored plan field says `standard`. User/plan checks are enforced by FastAPI dependencies on the server; hiding a menu item is not the security control. All financial records, documents and audit events are scoped to an organization ID. The initial installation creates one default workspace. Multi-organization provisioning and external identity-provider/SSO integration are future extensions.
+All signed-in users have the same product-feature access; administrator role is reserved for account management and audit controls. Dataset imports replace shared workspace data for all members. These permissions are enforced by FastAPI on the server; hiding a menu item is not the security control. Financial records, documents and audit events are scoped to an organization ID. The initial installation creates one default workspace. Multi-organization provisioning and external identity-provider/SSO integration are future extensions.
 
 ## Windows 10/11 local setup (recommended)
 
@@ -80,6 +76,10 @@ Or select `openai` and configure `OPENAI_API_KEY`; the default is `gpt-6-luna`. 
 
 Public registration now requires a six-digit email verification code. Every password-based sign-in for existing users (including administrator-created users) also requires a fresh email code before a session token is issued. Codes expire after five minutes, are single-use, are stored as keyed hashes, and allow at most five verification attempts. A 60-second resend/request cooldown is enforced. The one-time first-administrator bootstrap remains a separate setup-key-protected operation; subsequent administrator sign-ins use OTP.
 
+The sign-in screen also supports password reset and sign-in-email recovery. Password-reset codes go to a verified recovery address when available, otherwise to the registered email. Recovering a forgotten sign-in email requires a separately verified recovery address; the login email is shown only after the recovery code is confirmed. Signed-in users can add or change a recovery address from **Account security** after re-entering their password and verifying the new address. Password reset revokes active sessions. Recovery start messages do not disclose whether an address is registered.
+
+The API automatically adds the nullable recovery-email fields to an existing `users` table and creates a short-lived recovery-proof table. This is additive; existing user and financial records are preserved.
+
 To enable delivery through Gmail:
 
 1. Use a Google account with 2-Step Verification enabled.
@@ -111,7 +111,7 @@ Install the standard project first, then run this from the project root in Power
 
 This installs the optional packages listed in `backend/requirements-ml.txt` into `backend/.venv`. It is a large install and is separate from the normal setup. The first embedding or FinBERT request may download model weights. PyTorch uses CUDA only when its installed wheel and NVIDIA driver expose a working CUDA runtime; it retries training on CPU if CUDA execution fails. TensorFlow on native Windows uses CPU; use a supported Linux/WSL2 environment for TensorFlow GPU workloads.
 
-The **AI Operations** page shows runtime package availability and provides model training, active-model inference, drift scanning, FinBERT sentiment, retraining controls and experiment history. Advanced APIs are Premium/Admin protected. Key endpoints: `GET /api/ml/advanced/status`, `POST /api/ml/advanced/train`, `GET /api/ml/advanced/forecast`, `GET /api/ml/advanced/runs`, `POST /api/ml/advanced/drift`, `POST /api/ml/advanced/sentiment`, and `GET/POST /api/ml/advanced/retraining`.
+The **AI Operations** page shows runtime package availability and provides model training, active-model inference, drift scanning, FinBERT sentiment, retraining controls and experiment history. Advanced APIs require a signed-in workspace account; package-backed capabilities still depend on the optional AI/ML dependencies. Key endpoints: `GET /api/ml/advanced/status`, `POST /api/ml/advanced/train`, `GET /api/ml/advanced/forecast`, `GET /api/ml/advanced/runs`, `POST /api/ml/advanced/drift`, `POST /api/ml/advanced/sentiment`, and `GET/POST /api/ml/advanced/retraining`.
 
 Scheduled retraining is disabled by default. To enable it, add `AUTO_RETRAIN_ENABLED=true` and `RETRAIN_INTERVAL_HOURS=24` to the private project `.env`, configure `RETRAIN_METRIC` and `RETRAIN_PERIODS` if needed, and restart the backend. Use exactly one scheduler process. Models are promoted only when a neural candidate passes the chronological holdout gate against the naïve last-value baseline and improves on the active model for the same workspace and metric.
 
@@ -159,36 +159,43 @@ Optional columns: `revenue`, `currency`. Numeric amounts must be finite and non-
 | GET | `/health` | Public | API/database health |
 | GET | `/api/auth/bootstrap-status` | Public | First-admin setup state |
 | POST | `/api/auth/bootstrap` | Public, one-time | Create first administrator |
-| POST | `/api/auth/login` | Public, rate-limited | Issue access token |
+| POST | `/api/auth/login` | Public, rate-limited | Start password sign-in and email OTP |
 | GET | `/api/auth/me` | Signed-in | Current account and entitlements |
 | POST | `/api/auth/password` | Signed-in | Change password and revoke sessions |
+| POST | `/api/auth/password/forgot` | Public, rate-limited | Start account password recovery |
+| POST | `/api/auth/password/reset` | Public | Verify recovery code, change password and revoke sessions |
+| POST | `/api/auth/email/forgot` | Public, rate-limited | Start sign-in-email recovery through a verified recovery address |
+| POST | `/api/auth/email/forgot/verify` | Public | Verify the recovery code and issue a one-time reveal proof |
+| POST | `/api/auth/email/forgot/reveal` | Public | Reveal sign-in emails using a one-time proof |
+| GET/POST | `/api/auth/recovery-email` | Signed-in | View recovery status or request a verified-address change |
+| POST | `/api/auth/recovery-email/verify` | Signed-in | Verify the new recovery address |
 | POST | `/api/auth/logout` | Signed-in | Revoke current server-side session |
 | GET | `/api/dashboard` | Signed-in | Workspace summary and exceptions |
 | GET | `/api/financials/summary` | Signed-in | Financial KPIs |
 | GET | `/api/financials/variance` | Signed-in | Department variance |
 | GET | `/api/financials/anomalies` | Signed-in | Rule-based flags |
-| POST | `/api/financials/import` | Admin | Replace workspace dataset |
-| GET | `/api/forecast` | Premium/Admin | Lightweight trend forecast and indicative range |
-| POST | `/api/ml/forecast/run` | Premium/Admin | Train, chronologically backtest and persist a model run |
-| GET | `/api/ml/runs` | Premium/Admin | Recent workspace model-run history |
-| GET | `/api/ml/anomalies` | Premium/Admin | Robust MAD outlier scan |
-| GET | `/api/ml/advanced/status` | Premium/Admin | Optional package and CUDA/CPU capability status |
-| POST | `/api/ml/advanced/train` | Premium/Admin | Train and evaluate a PyTorch/TensorFlow transformer or baseline |
-| GET | `/api/ml/advanced/forecast` | Premium/Admin | Inference from the promoted model for the selected metric |
-| GET | `/api/ml/advanced/runs` | Premium/Admin | Advanced experiment history and promotion state |
-| POST | `/api/ml/advanced/drift` | Premium/Admin | Period-level PSI and optional Evidently report |
-| POST | `/api/ml/advanced/sentiment` | Premium/Admin | Hugging Face FinBERT sentiment |
-| GET | `/api/ml/advanced/retraining` | Premium/Admin | Retraining scheduler status |
-| POST | `/api/ml/advanced/retraining/run` | Admin | Trigger immediate retraining |
-| POST | `/api/scenario` | Premium/Admin | What-if scenario |
-| POST | `/api/documents/upload` | Premium/Admin | Index PDF/TXT/MD document |
-| GET | `/api/documents` | Premium/Admin | List workspace documents |
-| GET | `/api/documents/search` | Premium/Admin | Hybrid lexical + optional semantic vector search |
-| POST | `/api/chat` | Premium/Admin | Financial copilot with optional hosted LLM |
-| GET | `/api/reports/excel` | Premium/Admin | Download Excel report |
+| POST | `/api/financials/import` | Signed-in | Replace shared workspace dataset |
+| GET | `/api/forecast` | Signed-in | Lightweight trend forecast and indicative range |
+| POST | `/api/ml/forecast/run` | Signed-in | Train, chronologically backtest and persist a model run |
+| GET | `/api/ml/runs` | Signed-in | Recent workspace model-run history |
+| GET | `/api/ml/anomalies` | Signed-in | Robust MAD outlier scan |
+| GET | `/api/ml/advanced/status` | Signed-in | Optional package and CUDA/CPU capability status |
+| POST | `/api/ml/advanced/train` | Signed-in | Train and evaluate a PyTorch/TensorFlow transformer or baseline |
+| GET | `/api/ml/advanced/forecast` | Signed-in | Inference from the promoted model for the selected metric |
+| GET | `/api/ml/advanced/runs` | Signed-in | Advanced experiment history and promotion state |
+| POST | `/api/ml/advanced/drift` | Signed-in | Period-level PSI and optional Evidently report |
+| POST | `/api/ml/advanced/sentiment` | Signed-in | Hugging Face FinBERT sentiment |
+| GET | `/api/ml/advanced/retraining` | Signed-in | Retraining scheduler status |
+| POST | `/api/ml/advanced/retraining/run` | Signed-in | Trigger immediate retraining |
+| POST | `/api/scenario` | Signed-in | What-if scenario |
+| POST | `/api/documents/upload` | Signed-in | Index PDF/TXT/MD document |
+| GET | `/api/documents` | Signed-in | List workspace documents |
+| GET | `/api/documents/search` | Signed-in | Hybrid lexical + optional semantic vector search |
+| POST | `/api/chat` | Signed-in | Financial copilot with optional hosted LLM |
+| GET | `/api/reports/excel` | Signed-in | Download Excel report |
 | GET | `/api/admin/users` | Admin | List users |
-| POST | `/api/admin/users` | Admin | Create a user and assign a plan |
-| PATCH | `/api/admin/users/{id}` | Admin | Change role, plan or activation state |
+| POST | `/api/admin/users` | Admin | Create a workspace member |
+| PATCH | `/api/admin/users/{id}` | Admin | Change role or activation state |
 | GET | `/api/admin/audit` | Admin | Recent administrative activity |
 | GET | `/api/admin/overview` | Admin | Workspace counts |
 
@@ -217,7 +224,7 @@ GitHub Actions runs backend tests, the frontend production build and Docker imag
 - Passwords are hashed with Argon2; no password is stored in plaintext.
 - JWT tokens are signed with a per-installation secret and each token has a server-side session record. Logout, password changes and account deactivation revoke sessions. Local setup generates a unique JWT secret and one-time bootstrap key. Production must provide a strong `JWT_SECRET` (at least 48 characters) and `BOOTSTRAP_SECRET` (at least 32 characters); the setup key is required only while creating the first administrator.
 - The first administrator bootstrap is one-time; production bootstrap additionally requires the private `BOOTSTRAP_SECRET`. Subsequent account creation requires an administrator token.
-- Role, premium-plan and active-account checks are performed server-side.
+- Administrator-role and active-account checks are performed server-side. All authenticated workspace members can use product features.
 - User records, documents and audit log entries are filtered by workspace organization ID.
 - The login endpoint has a small in-memory IP throttle. Put a reverse proxy/WAF with durable rate limiting in front of any public deployment.
 - CORS is allow-listed; do not add `*` with credentials.

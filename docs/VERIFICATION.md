@@ -24,7 +24,7 @@ The backend run emitted 13 non-failing warnings from optional Evidently/Litestar
 
 ## Feature evidence and limits
 
-- Authentication lifecycle, role/premium authorization, session revocation, OTP expiry, attempt limits, resend invalidation and SMTP failure behavior are tested with isolated SQLite and mocked SMTP. No credentials or real OTPs are used in automated tests.
+- Authentication lifecycle, all-member product access, administrator-only account controls, session revocation, OTP expiry, attempt limits, resend invalidation and SMTP failure behavior are tested with isolated SQLite and mocked SMTP. No credentials or real OTPs are used in automated tests.
 - Financial dashboard totals, replacement imports, CSV/XLSX validation, size and empty-file handling, scenario calculations, chronological forecasting/backtesting and workbook sheet/totals are covered by tests. Negative revenue validation and period ordering were fixed with regression tests.
 - Financial record and document search organization scoping are tested. TXT document ingestion/lexical retrieval and deterministic copilot responses are tested; real PDF/Markdown upload and optional semantic model retrieval were not manually exercised.
 - Hosted LLM provider selection is covered with mocks. No live Groq/OpenAI request was made.

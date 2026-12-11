@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import financeHero from './assets/finance-hero.png';
 
 const TOKEN_KEY = 'finsight.access_token';
-const premiumPages = ['Forecasting', 'ML Studio', 'AI Operations', 'Scenarios', 'Documents & AI', 'Reports'];
 const navItems = [
   { label: 'Overview', icon: '◫', group: 'Workspace' },
+  { label: 'Account security', icon: '◇', group: 'Workspace' },
   { label: 'Forecasting', icon: '⌁', group: 'Premium' },
   { label: 'ML Studio', icon: '∿', group: 'Premium' },
   { label: 'AI Operations', icon: '✧', group: 'Premium' },
@@ -22,7 +23,14 @@ async function api(path, token, options = {}) {
   const contentType = response.headers.get('content-type') || '';
   const payload = contentType.includes('application/json') ? await response.json() : await response.text();
   if (!response.ok) {
-    const message = typeof payload === 'object' && payload?.detail ? payload.detail : `Request failed (${response.status})`;
+    const detail = payload && typeof payload === 'object' ? payload.detail : null;
+    const message = Array.isArray(detail)
+      ? detail.map((issue) => {
+        const location = Array.isArray(issue?.loc) ? issue.loc.slice(1).join('.') : '';
+        const description = typeof issue?.msg === 'string' ? issue.msg : 'Invalid request';
+        return location ? `${location}: ${description}` : description;
+      }).join('; ')
+      : typeof detail === 'string' ? detail : `Request failed (${response.status})`;
     const error = new Error(message);
     error.status = response.status;
     throw error;
@@ -101,7 +109,6 @@ export default function App() {
     setError('');
   }
 
-  const premium = !!user?.has_premium_access;
   const canAdmin = user?.role === 'admin';
 
   if (loading) return <div className="boot-screen"><div className="brand-mark">F</div><span>Preparing your workspace…</span></div>;
@@ -115,31 +122,30 @@ export default function App() {
         <nav className="side-nav" aria-label="Main navigation">
           <div className="nav-label">WORKSPACE</div>
           {navItems.map((item) => {
-            const locked = premiumPages.includes(item.label) && !premium;
             return <button key={item.label} className={`nav-item ${page === item.label ? 'active' : ''}`} onClick={() => { setPage(item.label); setError(''); }}>
-              <span className="nav-icon">{item.icon}</span><span>{item.label}</span>{locked && <span className="lock-icon">⌑</span>}
+              <span className="nav-icon">{item.icon}</span><span>{item.label}</span>
             </button>;
           })}
           {canAdmin && <><div className="nav-label admin-label">ADMINISTRATION</div><button className={`nav-item ${page === 'Admin' ? 'active' : ''}`} onClick={() => setPage('Admin')}><span className="nav-icon">⚙</span><span>User & access control</span></button></>}
         </nav>
         <div className="sidebar-bottom">
-          <div className="plan-card"><div className="plan-card-top"><span>{canAdmin ? 'ADMINISTRATOR' : 'CURRENT PLAN'}</span><span className="plan-pill">{canAdmin ? 'ALL ACCESS' : (user.plan === 'premium' ? 'PREMIUM' : 'STANDARD')}</span></div><p>{canAdmin ? 'You manage this workspace.' : premium ? 'Premium capabilities enabled.' : 'Core analytics are enabled.'}</p></div>
+          <div className="plan-card access-card"><div className="plan-card-top access-card-top"><span>{canAdmin ? 'ADMINISTRATOR' : 'WORKSPACE ACCESS'}</span><span className="plan-pill access-pill">{canAdmin ? 'ADMIN' : 'FULL ACCESS'}</span></div><p>{canAdmin ? 'You manage this workspace.' : 'All workspace features are available to you.'}</p></div>
           <div className="profile-row"><div className="avatar">{initials(user.full_name)}</div><div className="profile-copy"><strong>{user.full_name}</strong><small>{user.email}</small></div><button type="button" className="password-btn" onClick={() => setShowPasswordChange(true)} title="Change password" aria-label="Change password">⌁</button><button type="button" className="logout-btn" onClick={logout} title="Sign out" aria-label="Sign out">↗</button></div>
         </div>
       </aside>
       <main className="main-panel">
-        <header className="topbar"><div><span className="topbar-overline">FINANCIAL INTELLIGENCE / </span><strong>{page}</strong></div><div className="topbar-right"><span className="secure-status"><i /> Secure workspace</span><span className="topbar-role">{canAdmin ? 'ADMIN' : user.plan.toUpperCase()}</span><button type="button" className="top-avatar top-avatar-action" onClick={() => setShowPasswordChange(true)} title="Change password" aria-label="Change password">{initials(user.full_name)}</button></div></header>
+        <header className="topbar"><div><span className="topbar-overline">FINANCIAL INTELLIGENCE / </span><strong>{page}</strong></div><div className="topbar-right"><span className="secure-status"><i /> Secure workspace</span><span className="topbar-role">{canAdmin ? 'ADMIN' : 'FULL ACCESS'}</span><button type="button" className="top-avatar top-avatar-action" onClick={() => setShowPasswordChange(true)} title="Change password" aria-label="Change password">{initials(user.full_name)}</button></div></header>
         <div className="page-content">
           {error && <div className="alert alert-error" role="alert"><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
           {notice && <div className="alert alert-success" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Dismiss message">×</button></div>}
           {page === 'Overview' && <OverviewPage token={token} user={user} setPage={setPage} setNotice={setNotice} setError={setError} />}
-          {premiumPages.includes(page) && !premium && <PremiumLockedPage page={page} />}
-          {page === 'Forecasting' && premium && <ForecastPage token={token} />}
-          {page === 'ML Studio' && premium && <MLStudioPage token={token} />}
-          {page === 'AI Operations' && premium && <AdvancedAIPage token={token} user={user} />}
-          {page === 'Scenarios' && premium && <ScenarioPage token={token} />}
-          {page === 'Documents & AI' && premium && <DocumentsPage token={token} />}
-          {page === 'Reports' && premium && <ReportsPage token={token} />}
+          {page === 'Account security' && <AccountSecurityPage token={token} />}
+          {page === 'Forecasting' && <ForecastPage token={token} />}
+          {page === 'ML Studio' && <MLStudioPage token={token} />}
+          {page === 'AI Operations' && <AdvancedAIPage token={token} />}
+          {page === 'Scenarios' && <ScenarioPage token={token} />}
+          {page === 'Documents & AI' && <DocumentsPage token={token} />}
+          {page === 'Reports' && <ReportsPage token={token} />}
           {page === 'Admin' && canAdmin && <AdminPage token={token} user={user} setNotice={setNotice} setError={setError} />}
           <footer className="app-footer"><span>FINSIGHT AI ENTERPRISE 3.1</span><span>EXPLAINABLE ANALYTICS · ROLE-BASED ACCESS · LOCAL-FIRST DATA</span></footer>
         </div>
@@ -192,17 +198,121 @@ function PasswordChangeModal({ token, onClose, onChanged }) {
   </div>;
 }
 
+function AccountSecurityPage({ token }) {
+  const [status, setStatus] = useState(null);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [recoveryEmail, setRecoveryEmail] = useState('');
+  const [challengeId, setChallengeId] = useState('');
+  const [otp, setOtp] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      setStatus(await api('/api/auth/recovery-email', token));
+    } catch (err) {
+      setError(err.message);
+    }
+  }, [token]);
+  useEffect(() => { load(); }, [load]);
+
+  async function beginChange(event) {
+    event.preventDefault();
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const result = await api('/api/auth/recovery-email', token, {
+        method: 'POST',
+        body: JSON.stringify({ current_password: currentPassword, recovery_email: recoveryEmail }),
+      });
+      setChallengeId(result.challenge_id);
+      setOtp('');
+      setNotice('Enter the verification code sent to your new recovery address.');
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  async function verifyChange(event) {
+    event.preventDefault();
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const result = await api('/api/auth/recovery-email/verify', token, {
+        method: 'POST',
+        body: JSON.stringify({ challenge_id: challengeId, code: otp }),
+      });
+      setStatus({ verified: result.verified, masked_email: result.masked_email });
+      setChallengeId('');
+      setOtp('');
+      setCurrentPassword('');
+      setRecoveryEmail('');
+      setNotice(result.message);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  async function resendCode() {
+    setBusy(true); setError('');
+    try {
+      const result = await api('/api/auth/otp/resend', token, {
+        method: 'POST',
+        body: JSON.stringify({ challenge_id: challengeId }),
+      });
+      setNotice(result.message);
+      setOtp('');
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  return <>
+    <PageHeader eyebrow="ACCOUNT & PRIVACY" title="Account security" subtitle="Manage the verified address used for account recovery. Changes require your current password and an email verification code." />
+    {error && <div className="alert alert-error" role="alert">{error}</div>}
+    {notice && <div className="alert alert-success" role="status">{notice}</div>}
+    <section className="surface account-security-panel">
+      <div className="section-heading">
+        <div><span className="eyebrow">RECOVERY CHANNEL</span><h2>Verified recovery email</h2><p>A separate, verified address lets you recover access if you forget your sign-in email or password.</p></div>
+        <span className={`tag ${status?.verified ? 'tag-verified' : ''}`}>{status?.verified ? 'VERIFIED' : 'NOT SET'}</span>
+      </div>
+      <div className="recovery-status">
+        <span className={`recovery-status-icon ${status?.verified ? 'verified' : ''}`}>{status?.verified ? '✓' : '◇'}</span>
+        <div><strong>{status?.verified ? status.masked_email : 'No verified recovery address'}</strong><small>{status?.verified ? 'Only you can see this masked address.' : 'Add an address you can access independently of your sign-in email.'}</small></div>
+      </div>
+      {challengeId ? <form className="recovery-change-form" onSubmit={verifyChange}>
+        <label>Verification code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength="6" maxLength="6" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" /></label>
+        <div className="button-row"><button type="submit" className="btn btn-primary" disabled={busy || otp.length !== 6}>{busy ? 'Verifying…' : 'Verify recovery email →'}</button><button type="button" className="btn btn-secondary" disabled={busy} onClick={resendCode}>Resend code</button></div>
+      </form> : <form className="recovery-change-form" onSubmit={beginChange}>
+        <label>Current password<input type="password" autoComplete="current-password" required maxLength="128" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
+        <label>New recovery email<input type="email" autoComplete="email" required maxLength="320" value={recoveryEmail} onChange={(event) => setRecoveryEmail(event.target.value)} placeholder="recovery@company.com" /></label>
+        <button className="btn btn-primary" disabled={busy}>{busy ? 'Sending code…' : status?.verified ? 'Change recovery email →' : 'Add recovery email →'}</button>
+      </form>}
+      <p className="forecast-warning">We will notify your sign-in and previous recovery addresses after a successful change. Recovery email updates only take effect after verification.</p>
+    </section>
+  </>;
+}
+
 function AuthScreen({ mode, setMode, bootstrapRequired, onAuth, initialError }) {
   const [email, setEmail] = useState('');
+  const [recoveryEmail, setRecoveryEmail] = useState('');
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [bootstrapSecret, setBootstrapSecret] = useState('');
   const [challengeId, setChallengeId] = useState('');
   const [otp, setOtp] = useState('');
+  const [proofToken, setProofToken] = useState('');
+  const [recoveredEmails, setRecoveredEmails] = useState([]);
+  const [emailRevealed, setEmailRevealed] = useState(false);
   const [step, setStep] = useState('credentials');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError || '');
   const [notice, setNotice] = useState('');
+
+  const isBootstrap = mode === 'bootstrap';
+  const isRegister = mode === 'register';
+  const isForgotPassword = mode === 'forgot-password';
+  const isForgotEmail = mode === 'forgot-email';
+  const isRecovery = isForgotPassword || isForgotEmail;
+  const isOTP = step === 'otp' && !isBootstrap;
 
   async function submit(event) {
     event.preventDefault(); setBusy(true); setError(''); setNotice('');
@@ -222,11 +332,71 @@ function AuthScreen({ mode, setMode, bootstrapRequired, onAuth, initialError }) 
     finally { setBusy(false); }
   }
 
+  async function startRecovery(event) {
+    event.preventDefault(); setBusy(true); setError(''); setNotice('');
+    try {
+      const requestEmail = isForgotEmail ? recoveryEmail : email;
+      const endpoint = isForgotEmail ? '/api/auth/email/forgot' : '/api/auth/password/forgot';
+      const body = isForgotEmail ? { recovery_email: requestEmail } : { email: requestEmail };
+      const result = await api(endpoint, null, { method: 'POST', body: JSON.stringify(body) });
+      setChallengeId(result.challenge_id);
+      setOtp('');
+      setStep('otp');
+      setNotice(result.message);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
   async function verify(event) {
     event.preventDefault(); setBusy(true); setError('');
     try {
+      if (isForgotPassword) {
+        if (newPassword !== confirmPassword) {
+          setError('New password and confirmation do not match.');
+          return;
+        }
+        const result = await api('/api/auth/password/reset', null, {
+          method: 'POST',
+          body: JSON.stringify({ challenge_id: challengeId, code: otp, new_password: newPassword }),
+        });
+        setMode('login');
+        setStep('credentials');
+        setPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+        setChallengeId('');
+        setOtp('');
+        setError('');
+        setNotice(result.message);
+        return;
+      }
+      if (isForgotEmail) {
+        const result = await api('/api/auth/email/forgot/verify', null, {
+          method: 'POST',
+          body: JSON.stringify({ challenge_id: challengeId, code: otp }),
+        });
+        setProofToken(result.proof_token);
+        setRecoveredEmails(result.masked_emails);
+        setStep('reveal');
+        setNotice('Your recovery address was verified. Sign-in emails are masked until you reveal them.');
+        return;
+      }
       const payload = await api('/api/auth/otp/verify', null, { method: 'POST', body: JSON.stringify({ challenge_id: challengeId, code: otp }) });
       onAuth(payload);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  async function revealEmails() {
+    setBusy(true); setError('');
+    try {
+      const result = await api('/api/auth/email/forgot/reveal', null, {
+        method: 'POST',
+        body: JSON.stringify({ proof_token: proofToken }),
+      });
+      setRecoveredEmails(result.emails);
+      setEmailRevealed(true);
+      setProofToken('');
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
@@ -242,36 +412,89 @@ function AuthScreen({ mode, setMode, bootstrapRequired, onAuth, initialError }) 
   }
 
   function changeMode(next) {
-    setMode(next); setStep('credentials'); setChallengeId(''); setOtp(''); setError(''); setNotice('');
+    setMode(next);
+    setStep('credentials');
+    setChallengeId('');
+    setOtp('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setProofToken('');
+    setRecoveredEmails([]);
+    setEmailRevealed(false);
+    setError('');
+    setNotice('');
   }
 
-  const isBootstrap = mode === 'bootstrap';
-  const isRegister = mode === 'register';
-  const isOTP = step === 'otp' && !isBootstrap;
+  const title = isBootstrap
+    ? 'Create your admin account.'
+    : isOTP
+      ? isForgotPassword ? 'Choose a new password.' : isForgotEmail ? 'Verify your recovery email.' : 'Enter your verification code.'
+      : isForgotPassword ? 'Reset your password.'
+        : isForgotEmail ? 'Find your sign-in email.'
+          : isRegister ? 'Create your FinSight account.' : 'Your financial command center.';
+  const subtitle = isBootstrap
+    ? 'The first account becomes the workspace administrator and receives full workspace access.'
+    : isOTP
+      ? isForgotEmail ? 'Enter the one-time code sent to your verified recovery email.'
+        : isForgotPassword ? 'Enter the code from your recovery inbox, then choose a new password.'
+          : `We sent a one-time code to ${email}. Verify it to continue.`
+      : isForgotEmail ? 'Use the recovery email address you previously verified in account security.'
+        : isForgotPassword ? 'Enter the email address on your account. If it is eligible, we will send a recovery code.'
+          : isRegister ? 'Create a workspace account. Email verification is required before access is granted.'
+            : 'Sign in securely. Every password sign-in requires an email verification code.';
 
-  return <div className="auth-page"><div className="auth-orb orb-one"/><div className="auth-orb orb-two"/><section className="auth-card">
-    <div className="auth-brand"><div className="brand-mark">F</div><div><strong>FinSight <em>AI</em></strong><small>ENTERPRISE 3.1</small></div></div>
-    <div className="auth-eyebrow">{isBootstrap ? 'FIRST-TIME WORKSPACE SETUP' : isOTP ? 'EMAIL VERIFICATION' : isRegister ? 'CREATE YOUR ACCOUNT' : 'WELCOME BACK'}</div>
-    <h1>{isBootstrap ? 'Create your admin account.' : isOTP ? 'Enter your verification code.' : isRegister ? 'Create your FinSight account.' : 'Your financial command center.'}</h1>
-    <p className="auth-subtitle">{isBootstrap ? 'The first account becomes the workspace administrator and receives full premium access.' : isOTP ? `We sent a one-time code to ${email}. Verify it to continue.` : isRegister ? 'Create a standard workspace account. Email verification is required before access is granted.' : 'Sign in securely. Every password sign-in requires an email verification code.'}</p>
-    {error && <div className="alert alert-error" role="alert">{error}</div>}
-    {notice && <div className="alert alert-success" role="status">{notice}</div>}
-    {isOTP ? <form onSubmit={verify} className="auth-form">
-      <label>6-digit email code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength="6" maxLength="6" value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" /></label>
-      <button className="btn btn-primary btn-wide" disabled={busy || otp.length !== 6}>{busy ? 'Verifying…' : 'Verify and continue →'}</button>
-      <button type="button" className="btn btn-secondary btn-wide" disabled={busy} onClick={resend}>Send a new code</button>
-      <button type="button" className="btn btn-quiet btn-wide" disabled={busy} onClick={() => { setStep('credentials'); setOtp(''); setChallengeId(''); setNotice(''); }}>Back</button>
-    </form> : <form onSubmit={submit} className="auth-form">
-      {(isBootstrap || isRegister) && <label>Full name<input required minLength="2" maxLength="120" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your name" autoComplete="name" /></label>}
-      {isBootstrap && <label>Workspace setup key <span className="muted-inline">(required in production; optional locally)</span><input type="password" value={bootstrapSecret} onChange={(e) => setBootstrapSecret(e.target.value)} placeholder="Copy BOOTSTRAP_SECRET from .env" autoComplete="off" /></label>}
-      <label>Work email<input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" autoComplete="username" /></label>
-      <label>Password<input required type="password" minLength={isBootstrap || isRegister ? 12 : 1} maxLength="128" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={isBootstrap || isRegister ? '12+ characters, upper/lower, number and symbol' : 'Enter your password'} autoComplete={isBootstrap || isRegister ? 'new-password' : 'current-password'} /></label>
-      {(isBootstrap || isRegister) && <small className="password-hint">Use at least 12 characters with upper- and lower-case letters, a number and a symbol.</small>}
-      <button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Please wait…' : isBootstrap ? 'Create administrator →' : isRegister ? 'Create account and send code →' : 'Continue with email OTP →'}</button>
-    </form>}
-    {!isBootstrap && <div className="auth-switch">{isRegister ? 'Already have an account?' : 'New to FinSight?'} <button type="button" onClick={() => changeMode(isRegister ? 'login' : 'register')}>{isRegister ? 'Sign in' : 'Create account'}</button></div>}
-    <div className="auth-foot"><span>Password-protected accounts</span><span>Email OTP verification</span></div>
-  </section><div className="auth-side-note"><span className="pulse-dot"/> Deterministic finance calculations · Optional hosted AI</div></div>;
+  return <div className="auth-page">
+    <section className="auth-card">
+      <div className="auth-brand"><div className="brand-mark">F</div><div><strong>FinSight <em>AI</em></strong><small>ENTERPRISE 3.1</small></div></div>
+      <div className="auth-eyebrow">{isBootstrap ? 'FIRST-TIME WORKSPACE SETUP' : isRecovery ? 'ACCOUNT RECOVERY' : isOTP ? 'EMAIL VERIFICATION' : isRegister ? 'CREATE YOUR ACCOUNT' : 'WELCOME BACK'}</div>
+      <h1>{step === 'reveal' ? 'Your sign-in email.' : title}</h1>
+      <p className="auth-subtitle">{step === 'reveal' ? 'Your verified recovery address is linked to these account emails.' : subtitle}</p>
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
+      {notice && <div className="alert alert-success" role="status">{notice}</div>}
+      {isRecovery && step === 'credentials' && <form onSubmit={startRecovery} className="auth-form">
+        {isForgotEmail
+          ? <label>Verified recovery email<input required type="email" value={recoveryEmail} onChange={(event) => setRecoveryEmail(event.target.value)} placeholder="recovery@company.com" autoComplete="email" /></label>
+          : <label>Work email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@company.com" autoComplete="username" /></label>}
+        <button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Please wait…' : 'Send recovery code →'}</button>
+      </form>}
+      {isOTP && <form onSubmit={verify} className="auth-form">
+        <label>6-digit email code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength="6" maxLength="6" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" /></label>
+        {isForgotPassword && <>
+          <label>New password<input required type="password" minLength="12" maxLength="128" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
+          <label>Confirm new password<input required type="password" minLength="12" maxLength="128" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label>
+          <small className="password-hint">At least 12 characters with upper/lower-case letters, a number and a symbol.</small>
+        </>}
+        <button className="btn btn-primary btn-wide" disabled={busy || otp.length !== 6}>{busy ? 'Verifying…' : isForgotPassword ? 'Reset password →' : isForgotEmail ? 'Verify recovery email →' : 'Verify and continue →'}</button>
+        <button type="button" className="btn btn-secondary btn-wide" disabled={busy} onClick={resend}>Send a new code</button>
+      </form>}
+      {isForgotEmail && step === 'reveal' && <div className="auth-recovery-result">
+        <div className="recovery-email-list">{recoveredEmails.map((item) => <strong key={item}>{item}</strong>)}</div>
+        {!emailRevealed
+          ? <button type="button" className="btn btn-primary btn-wide" disabled={busy} onClick={revealEmails}>{busy ? 'Loading…' : 'Reveal sign-in email'}</button>
+          : <button type="button" className="btn btn-secondary btn-wide" onClick={() => changeMode('login')}>Return to sign in</button>}
+      </div>}
+      {!isRecovery && !isOTP && <form onSubmit={submit} className="auth-form">
+        {(isBootstrap || isRegister) && <label>Full name<input required minLength="2" maxLength="120" value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Your name" autoComplete="name" /></label>}
+        {isBootstrap && <label>Workspace setup key <span className="muted-inline">(required in production; optional locally)</span><input type="password" value={bootstrapSecret} onChange={(event) => setBootstrapSecret(event.target.value)} placeholder="Enter your setup key" autoComplete="off" /></label>}
+        <label>Work email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@company.com" autoComplete="username" /></label>
+        <label>Password<input required type="password" minLength={isBootstrap || isRegister ? 12 : 1} maxLength="128" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={isBootstrap || isRegister ? '12+ characters, upper/lower, number and symbol' : 'Enter your password'} autoComplete={isBootstrap || isRegister ? 'new-password' : 'current-password'} /></label>
+        {(isBootstrap || isRegister) && <small className="password-hint">Use at least 12 characters with upper- and lower-case letters, a number and a symbol.</small>}
+        <button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Please wait…' : isBootstrap ? 'Create administrator →' : isRegister ? 'Create account and send code →' : 'Continue with email OTP →'}</button>
+      </form>}
+      {!isBootstrap && !isRecovery && !isOTP && <div className="auth-switch">{isRegister ? 'Already have an account?' : 'New to FinSight?'} <button type="button" onClick={() => changeMode(isRegister ? 'login' : 'register')}>{isRegister ? 'Sign in' : 'Create account'}</button></div>}
+      {mode === 'login' && <div className="auth-recovery-links"><button type="button" onClick={() => changeMode('forgot-password')}>Forgot password?</button><button type="button" onClick={() => changeMode('forgot-email')}>Forgot sign-in email?</button></div>}
+      {isRecovery && <div className="auth-switch"><button type="button" onClick={() => changeMode('login')}>← Back to sign in</button></div>}
+      <div className="auth-foot"><span>Password-protected accounts</span><span>Email OTP verification</span></div>
+    </section>
+    <aside className="auth-visual">
+      <img className="auth-visual-image" src={financeHero} alt="Financial growth illustration with stacked coins, a laptop dashboard, and a rising chart" />
+      <div className="auth-visual-shade" />
+      <div className="auth-visual-top"><span>FINSIGHT INTELLIGENCE</span><span><i /> PRIVATE WORKSPACE</span></div>
+      <div className="auth-visual-copy"><span>SEE THE SIGNAL. PLAN WITH CONFIDENCE.</span><h2>Financial clarity,<br /><em>beautifully in view.</em></h2><p>Bring budgets, forecasts and financial signals into one thoughtful workspace.</p></div>
+      <div className="auth-visual-proof"><div><strong>01</strong><span>Explainable analytics</span></div><div><strong>02</strong><span>Secure by design</span></div><div><strong>03</strong><span>Your data, your workspace</span></div></div>
+      <div className="auth-side-note"><span className="pulse-dot" /> Deterministic finance calculations · Optional hosted AI</div>
+    </aside>
+  </div>;
 }
 
 function PageHeader({ eyebrow, title, subtitle, action }) {
@@ -316,15 +539,15 @@ function OverviewPage({ token, user, setPage, setNotice, setError }) {
     </section>
     <div className="overview-grid">
       <section className="surface variance-panel"><div className="section-heading"><div><span className="eyebrow">SPEND CONTROL</span><h2>Budget vs actual</h2></div><span className="tag">BY DEPARTMENT</span></div>
-        {loading ? <div className="skeleton-list"><i/><i/><i/><i/></div> : data?.variance?.length ? <div className="variance-list">{data.variance.map((row) => <div className="variance-row" key={row.department}><div className="variance-meta"><strong>{row.department}</strong><span className={row.variance > 0 ? 'text-bad' : 'text-good'}>{row.variance > 0 ? '+' : ''}{currency(row.variance, summary?.currency)}</span></div><div className="bar-track"><div className="bar-fill budget-fill" style={{ width: `${Math.max(3, Math.abs(row.budget) / Math.max(1, summary?.budget || 1) * 100)}%` }}/><div className={`bar-fill actual-fill ${row.variance > 0 ? 'over' : 'under'}`} style={{ width: `${Math.max(3, Math.abs(row.actual) / Math.max(1, summary?.budget || 1) * 100)}%` }}/></div><div className="variance-caption"><span>Budget {currency(row.budget, summary?.currency)}</span><span>Actual {currency(row.actual, summary?.currency)}</span></div></div>)}</div> : <EmptyState title="No financial data yet" text="An administrator can import a validated CSV or XLSX dataset."/>}
+        {loading ? <div className="skeleton-list"><i/><i/><i/><i/></div> : data?.variance?.length ? <div className="variance-list">{data.variance.map((row) => <div className="variance-row" key={row.department}><div className="variance-meta"><strong>{row.department}</strong><span className={row.variance > 0 ? 'text-bad' : 'text-good'}>{row.variance > 0 ? '+' : ''}{currency(row.variance, summary?.currency)}</span></div><div className="bar-track"><div className="bar-fill budget-fill" style={{ width: `${Math.max(3, Math.abs(row.budget) / Math.max(1, summary?.budget || 1) * 100)}%` }}/><div className={`bar-fill actual-fill ${row.variance > 0 ? 'over' : 'under'}`} style={{ width: `${Math.max(3, Math.abs(row.actual) / Math.max(1, summary?.budget || 1) * 100)}%` }}/></div><div className="variance-caption"><span>Budget {currency(row.budget, summary?.currency)}</span><span>Actual {currency(row.actual, summary?.currency)}</span></div></div>)}</div> : <EmptyState title="No financial data yet" text="A workspace member can import a validated CSV or XLSX dataset."/>}
         <div className="legend"><span><i className="legend-budget"/> Budget</span><span><i className="legend-actual"/> Actual</span></div>
       </section>
       <section className="surface exceptions-panel"><div className="section-heading"><div><span className="eyebrow">EXCEPTIONS</span><h2>Needs attention</h2></div><span className="count-tag">{data?.anomalies?.length || 0} FLAGS</span></div>
         {data?.anomalies?.length ? <div className="exception-list">{data.anomalies.slice(0, 7).map((item, index) => <div className="exception-row" key={`${item.department}-${item.category}-${index}`}><span className={`severity-dot ${item.severity || 'medium'}`}/><div><strong>{item.department} · {item.category}</strong><small>{item.variance_pct == null ? 'Unbudgeted spend' : `${Number(item.variance_pct).toFixed(1)}% above budget`}</small></div><b>{currency(item.variance, summary?.currency)}</b></div>)}</div> : <EmptyState title="No material flags" text="Rules flag spend more than 10% over budget or spend against a zero budget."/>}
       </section>
     </div>
-    <section className="surface insight-panel"><div className="insight-icon">✧</div><div><span className="eyebrow">FINANCIAL INTELLIGENCE</span><h2>Move from reporting to foresight</h2><p>Premium unlocks explainable forecasts, what-if scenarios, document research, the AI copilot and downloadable workbooks.</p></div><button className="btn btn-secondary" onClick={() => setPage(user.has_premium_access ? 'Forecasting' : 'Documents & AI')}>{user.has_premium_access ? 'Explore forecasting →' : 'View premium capabilities →'}</button></section>
-    {user.role === 'admin' && <section className="surface import-panel"><div className="section-heading"><div><span className="eyebrow">DATA ADMINISTRATION</span><h2>Import financial data</h2><p>Replace the current workspace dataset with a validated CSV or XLSX workbook.</p></div><span className="tag tag-admin">ADMIN ONLY</span></div><form className="import-form" onSubmit={importData}><label className="file-picker">{file ? file.name : 'Choose a .csv or .xlsx file'}<input type="file" accept=".csv,.xlsx" onChange={(e) => setFile(e.target.files?.[0] || null)}/></label><button className="btn btn-primary" disabled={!file || importing}>{importing ? 'Importing…' : 'Import dataset →'}</button></form><small className="muted">Required columns: department, category, period, budget, actual. Maximum upload size: 15 MB.</small></section>}
+    <section className="surface insight-panel"><div className="insight-icon">✧</div><div><span className="eyebrow">FINANCIAL INTELLIGENCE</span><h2>Move from reporting to foresight</h2><p>Explore explainable forecasts, what-if scenarios, document research, the AI copilot and downloadable workbooks—all features are available to every signed-in workspace member.</p></div><button className="btn btn-secondary" onClick={() => setPage('Forecasting')}>Explore forecasting →</button></section>
+    <section className="surface import-panel"><div className="section-heading"><div><span className="eyebrow">WORKSPACE DATA</span><h2>Import financial data</h2><p>Replace the shared workspace dataset with a validated CSV or XLSX workbook.</p></div><span className="tag">AVAILABLE TO MEMBERS</span></div><form className="import-form" onSubmit={importData}><label className="file-picker">{file ? file.name : 'Choose a .csv or .xlsx file'}<input type="file" accept=".csv,.xlsx" onChange={(e) => setFile(e.target.files?.[0] || null)}/></label><button className="btn btn-primary" disabled={!file || importing}>{importing ? 'Importing…' : 'Import dataset →'}</button></form><small className="muted">Importing replaces the financial dataset for everyone in this workspace. Required columns: department, category, period, budget, actual. Maximum upload size: 15 MB.</small></section>
   </>;
 }
 
@@ -334,10 +557,6 @@ function KPI({ label, value, hint, icon, tone = '' }) {
 
 function EmptyState({ title, text }) {
   return <div className="empty-state"><span>◇</span><strong>{title}</strong><p>{text}</p></div>;
-}
-
-function PremiumLockedPage({ page }) {
-  return <div className="locked-page"><div className="lock-emblem">⌑</div><span className="eyebrow">PREMIUM CAPABILITY</span><h1>{page} is part of FinSight Premium.</h1><p>Your Standard workspace includes the dashboard, department variance and anomaly monitoring. Ask your workspace administrator to enable Premium for your account.</p><div className="locked-list"><span>✓ Explainable forecasting & indicative confidence ranges</span><span>✓ What-if financial scenarios</span><span>✓ Secure document research and AI copilot</span><span>✓ Excel report exports</span></div></div>;
 }
 
 function ForecastPage({ token }) {
@@ -418,7 +637,7 @@ function MLStudioPage({ token }) {
   </>;
 }
 
-function AdvancedAIPage({ token, user }) {
+function AdvancedAIPage({ token }) {
   const [status, setStatus] = useState(null);
   const [runs, setRuns] = useState([]);
   const [metric, setMetric] = useState('actual');
@@ -544,7 +763,7 @@ function AdvancedAIPage({ token, user }) {
     </section>
     <section className="two-column-panels">
       <section className="surface"><div className="section-heading"><div><span className="eyebrow">HUGGING FACE / FINBERT</span><h2>Financial sentiment analysis</h2><p>Classify supplied financial text as positive, neutral or negative.</p></div><span className="tag">OPTIONAL MODEL DOWNLOAD</span></div><form className="aiops-sentiment-form" onSubmit={runSentiment}><textarea rows="4" maxLength="12000" value={sentimentText} onChange={(event) => setSentimentText(event.target.value)} /><button className="btn btn-primary" disabled={busy || sentimentText.trim().length === 0}>Analyze sentiment →</button></form>{sentiment && <div className="aiops-result"><strong className="aiops-sentiment-label">{sentiment.label.toUpperCase()} · {(sentiment.confidence * 100).toFixed(1)}% confidence</strong><div className="aiops-score-list">{Object.entries(sentiment.scores).map(([label, score]) => <span key={label}>{label}: {(score * 100).toFixed(1)}%</span>)}</div><p>{sentiment.warning}</p></div>}</section>
-      <section className="surface"><div className="section-heading"><div><span className="eyebrow">AUTOMATION</span><h2>Retraining controls</h2><p>Scheduled model refresh is environment-controlled and disabled by default.</p></div><span className="tag">ADMIN POLICY</span></div><div className="aiops-retraining"><div><small>STATUS</small><strong>{status?.retraining?.running ? 'Scheduler running' : status?.retraining?.enabled ? 'Enabled, scheduler unavailable' : 'Disabled'}</strong></div><p>{status?.retraining?.promotion_policy || 'Only models that outperform the holdout baseline can be promoted.'}</p>{user?.role === 'admin' && <button className="btn btn-secondary" disabled={busy} onClick={manualRetrain}>Run retraining now →</button>}<small>To enable scheduled execution, set AUTO_RETRAIN_ENABLED=true and RETRAIN_INTERVAL_HOURS=24 in the backend .env, then restart the API.</small></div></section>
+      <section className="surface"><div className="section-heading"><div><span className="eyebrow">AUTOMATION</span><h2>Retraining controls</h2><p>Scheduled model refresh is environment-controlled and disabled by default.</p></div><span className="tag">WORKSPACE MODELING</span></div><div className="aiops-retraining"><div><small>STATUS</small><strong>{status?.retraining?.running ? 'Scheduler running' : status?.retraining?.enabled ? 'Enabled, scheduler unavailable' : 'Disabled'}</strong></div><p>{status?.retraining?.promotion_policy || 'Only models that outperform the holdout baseline can be promoted.'}</p><button className="btn btn-secondary" disabled={busy} onClick={manualRetrain}>Run retraining now →</button><small>Manual retraining can affect the model used by the shared workspace. To enable scheduled execution, set AUTO_RETRAIN_ENABLED=true and RETRAIN_INTERVAL_HOURS=24 in the backend .env, then restart the API.</small></div></section>
     </section>
     <section className="surface"><div className="section-heading"><div><span className="eyebrow">EXPERIMENT HISTORY</span><h2>Recent advanced runs</h2></div><span className="tag">LATEST 12</span></div>{runs.length ? <div className="table-scroll"><table><thead><tr><th>Run</th><th>Model</th><th>Metric</th><th>Backend</th><th>Device</th><th>MAE</th><th>Registry</th></tr></thead><tbody>{runs.map((item) => <tr key={item.id}><td>#{item.id}</td><td>{item.algorithm.replaceAll('_', ' ')}</td><td>{item.metric}</td><td>{item.backend}</td><td>{item.device}</td><td>{Number(item.evaluation.mae).toLocaleString('en-IN')}</td><td>{item.promoted ? 'ACTIVE' : 'CANDIDATE'}</td></tr>)}</tbody></table></div> : <EmptyState title="No advanced model runs yet" text="Run the transformer training workflow to populate this history."/>}</section>
   </>;
@@ -581,16 +800,16 @@ function ReportsPage({ token }) {
 
 function AdminPage({ token, user, setNotice, setError }) {
   const [users, setUsers] = useState([]); const [overview, setOverview] = useState(null); const [audit, setAudit] = useState([]);
-  const [form, setForm] = useState({ full_name: '', email: '', password: '', plan: 'standard', role: 'user' }); const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState({ full_name: '', email: '', password: '', role: 'user' }); const [busy, setBusy] = useState(false);
   const load = useCallback(async () => { try { const [u, o, a] = await Promise.all([api('/api/admin/users', token), api('/api/admin/overview', token), api('/api/admin/audit?limit=30', token)]); setUsers(u); setOverview(o); setAudit(a); } catch (err) { setError(err.message); } }, [token, setError]);
   useEffect(() => { load(); }, [load]);
-  async function create(event) { event.preventDefault(); setBusy(true); setError(''); try { const created = await api('/api/admin/users', token, { method: 'POST', body: JSON.stringify(form) }); setNotice(`Created ${created.email}.`); setForm({ full_name: '', email: '', password: '', plan: 'standard', role: 'user' }); await load(); } catch (err) { setError(err.message); } finally { setBusy(false); } }
+  async function create(event) { event.preventDefault(); setBusy(true); setError(''); try { const created = await api('/api/admin/users', token, { method: 'POST', body: JSON.stringify(form) }); setNotice(`Created ${created.email}.`); setForm({ full_name: '', email: '', password: '', role: 'user' }); await load(); } catch (err) { setError(err.message); } finally { setBusy(false); } }
   async function update(target, patch) { setError(''); try { await api(`/api/admin/users/${target.id}`, token, { method: 'PATCH', body: JSON.stringify(patch) }); setNotice(`Updated access for ${target.email}.`); await load(); } catch (err) { setError(err.message); } }
-  return <><PageHeader eyebrow="WORKSPACE GOVERNANCE" title="User & access control" subtitle="Create accounts, assign Standard or Premium plans, manage administrator roles and review workspace activity."/>
-    <section className="kpi-grid admin-kpis"><KPI label="TOTAL USERS" value={overview?.users ?? '—'} hint="Workspace accounts"/><KPI label="ACTIVE USERS" value={overview?.active_users ?? '—'} hint="Can sign in"/><KPI label="PREMIUM USERS" value={overview?.premium_users ?? '—'} hint="Premium plan enabled"/><KPI label="DOCUMENTS" value={overview?.documents ?? '—'} hint="Workspace knowledge base"/></section>
-    <section className="two-column-panels admin-layout"><section className="surface"><div className="section-heading"><div><span className="eyebrow">ACCOUNT PROVISIONING</span><h2>Create workspace user</h2></div><span className="tag tag-admin">ADMIN ONLY</span></div><form className="admin-create-form" onSubmit={create}><label>Full name<input required minLength="2" maxLength="120" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })}/></label><label>Email address<input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })}/></label><label>Temporary password<input type="password" required minLength="12" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })}/><small>12+ chars, upper/lower, number and symbol. Share securely.</small></label><div className="form-two"><label>Role<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="user">User</option><option value="admin">Administrator</option></select></label><label>Plan<select value={form.plan} onChange={(e) => setForm({ ...form, plan: e.target.value })}><option value="standard">Standard</option><option value="premium">Premium</option></select></label></div><button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Creating…' : 'Create user →'}</button></form></section>
-    <section className="surface access-guide"><div className="section-heading"><div><span className="eyebrow">PERMISSION MODEL</span><h2>Who can access what</h2></div></div><div className="permission-card"><span className="permission-symbol admin-symbol">A</span><div><strong>Administrator</strong><small>Full workspace access, user provisioning, plan assignment, data import, premium analytics and audit visibility.</small></div><span className="access-badge">ALL ACCESS</span></div><div className="permission-card"><span className="permission-symbol premium-symbol">P</span><div><strong>Premium user</strong><small>Dashboard plus forecasting, scenario studio, document AI, copilot and report exports.</small></div><span className="access-badge premium-badge">PREMIUM</span></div><div className="permission-card"><span className="permission-symbol standard-symbol">U</span><div><strong>Standard user</strong><small>Dashboard, financial summary, department variance and anomaly monitoring.</small></div><span className="access-badge standard-badge">STANDARD</span></div></section></section>
-    <section className="surface user-table-surface"><div className="section-heading"><div><span className="eyebrow">DIRECTORY</span><h2>Workspace users</h2></div><button className="btn btn-quiet" onClick={load}>↻ Refresh</button></div><div className="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>Plan</th><th>Status</th><th>Created</th></tr></thead><tbody>{users.map((item) => <tr key={item.id}><td><div className="table-user"><span className="mini-avatar">{initials(item.full_name)}</span><div><strong>{item.full_name}</strong><small>{item.email}</small></div></div></td><td><select aria-label={`Role for ${item.email}`} value={item.role} disabled={item.id === user.id} onChange={(e) => update(item, { role: e.target.value })}><option value="admin">Admin</option><option value="user">User</option></select></td><td><select aria-label={`Plan for ${item.email}`} value={item.plan} onChange={(e) => update(item, { plan: e.target.value })}><option value="standard">Standard</option><option value="premium">Premium</option></select></td><td><button className={`status-toggle ${item.is_active ? 'enabled' : ''}`} disabled={item.id === user.id} onClick={() => update(item, { is_active: !item.is_active })}>{item.is_active ? 'Active' : 'Inactive'}</button></td><td>{item.created_at ? new Date(item.created_at).toLocaleDateString() : '—'}</td></tr>)}</tbody></table></div></section>
+  return <><PageHeader eyebrow="WORKSPACE GOVERNANCE" title="User & access control" subtitle="Create accounts, manage administrator roles and review workspace activity. All members have full product-feature access."/>
+    <section className="kpi-grid admin-kpis"><KPI label="TOTAL USERS" value={overview?.users ?? '—'} hint="Workspace accounts"/><KPI label="ACTIVE USERS" value={overview?.active_users ?? '—'} hint="Can sign in"/><KPI label="FINANCIAL RECORDS" value={overview?.financial_records ?? '—'} hint="Shared workspace data"/><KPI label="DOCUMENTS" value={overview?.documents ?? '—'} hint="Workspace knowledge base"/></section>
+    <section className="two-column-panels admin-layout"><section className="surface"><div className="section-heading"><div><span className="eyebrow">ACCOUNT PROVISIONING</span><h2>Create workspace user</h2></div><span className="tag tag-admin">ADMIN ONLY</span></div><form className="admin-create-form" onSubmit={create}><label>Full name<input required minLength="2" maxLength="120" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })}/></label><label>Email address<input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })}/></label><label>Temporary password<input type="password" required minLength="12" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })}/><small>12+ chars, upper/lower, number and symbol. Share securely.</small></label><label>Role<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="user">Workspace user</option><option value="admin">Administrator</option></select></label><button className="btn btn-primary btn-wide" disabled={busy}>{busy ? 'Creating…' : 'Create user →'}</button></form></section>
+    <section className="surface access-guide"><div className="section-heading"><div><span className="eyebrow">ACCESS MODEL</span><h2>Workspace permissions</h2></div></div><div className="permission-card"><span className="permission-symbol admin-symbol">A</span><div><strong>Administrator</strong><small>All product features plus account provisioning, role management and audit visibility.</small></div><span className="access-badge">ADMIN</span></div><div className="permission-card"><span className="permission-symbol standard-symbol">U</span><div><strong>Workspace user</strong><small>Full access to finance, forecasting, ML, scenarios, documents, AI and reports.</small></div><span className="access-badge standard-badge">FULL ACCESS</span></div></section></section>
+    <section className="surface user-table-surface"><div className="section-heading"><div><span className="eyebrow">DIRECTORY</span><h2>Workspace users</h2></div><button className="btn btn-quiet" onClick={load}>↻ Refresh</button></div><div className="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>Status</th><th>Created</th></tr></thead><tbody>{users.map((item) => <tr key={item.id}><td><div className="table-user"><span className="mini-avatar">{initials(item.full_name)}</span><div><strong>{item.full_name}</strong><small>{item.email}</small></div></div></td><td><select aria-label={`Role for ${item.email}`} value={item.role} disabled={item.id === user.id} onChange={(e) => update(item, { role: e.target.value })}><option value="admin">Admin</option><option value="user">User</option></select></td><td><button className={`status-toggle ${item.is_active ? 'enabled' : ''}`} disabled={item.id === user.id} onClick={() => update(item, { is_active: !item.is_active })}>{item.is_active ? 'Active' : 'Inactive'}</button></td><td>{item.created_at ? new Date(item.created_at).toLocaleDateString() : '—'}</td></tr>)}</tbody></table></div></section>
     <section className="surface audit-surface"><div className="section-heading"><div><span className="eyebrow">AUDIT TRAIL</span><h2>Recent workspace activity</h2></div><span className="tag">LATEST 30</span></div>{audit.length ? <div className="audit-list">{audit.map((item) => <div className="audit-row" key={item.id}><i/><div><strong>{item.action}</strong><small>{item.detail || item.target_type}</small></div><time>{new Date(item.created_at).toLocaleString()}</time></div>)}</div> : <EmptyState title="No activity recorded yet" text="Administrative and import actions will appear here."/>}</section>
   </>;
 }

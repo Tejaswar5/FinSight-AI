@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import StaticPool
 from .config import DATABASE_URL
@@ -21,6 +21,31 @@ def _engine_options(url: str) -> dict:
 
 engine = create_engine(DATABASE_URL, **_engine_options(DATABASE_URL))
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+
+def migrate_recovery_email_schema(target_engine=engine) -> None:
+    """Apply additive recovery-email columns to databases created before this feature."""
+    inspector = inspect(target_engine)
+    if not inspector.has_table("users"):
+        return
+
+    columns = {column["name"] for column in inspector.get_columns("users")}
+    statements = []
+    if "recovery_email" not in columns:
+        statements.append(
+            "ALTER TABLE users ADD COLUMN recovery_email VARCHAR(320)"
+        )
+    if "recovery_email_verified" not in columns:
+        statements.append(
+            "ALTER TABLE users ADD COLUMN recovery_email_verified "
+            "BOOLEAN NOT NULL DEFAULT FALSE"
+        )
+
+    if statements:
+        with target_engine.begin() as connection:
+            for statement in statements:
+                connection.execute(text(statement))
+
 
 if DATABASE_URL.startswith("sqlite"):
     @event.listens_for(engine, "connect")
