@@ -14,9 +14,13 @@ from fastapi.testclient import TestClient
 from app.database import Base, engine
 from app.main import app
 
-
 @pytest.fixture
 def client():
+    from app import main
+    main._login_attempts.clear()
+    main._registration_attempts.clear()
+    main._password_help_attempts.clear()
+    main._password_recovery_attempts.clear()
     Base.metadata.drop_all(bind=engine)
     with TestClient(app) as test_client:
         yield test_client
@@ -36,3 +40,10 @@ def bootstrap(client: TestClient) -> tuple[str, dict]:
 
 def auth(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
+
+
+def sign_in(client: TestClient, identifier: str, password: str) -> tuple[str, dict]:
+    response = client.post("/api/auth/login", json={"identifier": identifier, "password": password})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    return body["access_token"], body["user"]

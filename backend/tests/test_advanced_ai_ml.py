@@ -7,10 +7,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from conftest import auth, bootstrap
+from conftest import auth, bootstrap, sign_in
 
 
-def _premium_token(client):
+def _workspace_user_token(client):
     admin_token, _ = bootstrap(client)
     client.post(
         "/api/admin/users",
@@ -19,16 +19,10 @@ def _premium_token(client):
             "email": "advanced@example.com",
             "full_name": "Advanced User",
             "password": "Advanced-User-Password-123!",
-            "role": "user",
-            "plan": "premium",
         },
     )
-    login = client.post(
-        "/api/auth/login",
-        json={"email": "advanced@example.com", "password": "Advanced-User-Password-123!"},
-    )
-    assert login.status_code == 200, login.text
-    return login.json()["access_token"]
+    token, _ = sign_in(client, "advanced@example.com", "Advanced-User-Password-123!")
+    return token
 
 
 def _series_frame(periods: int = 10) -> pd.DataFrame:
@@ -61,7 +55,7 @@ def test_capability_report_has_all_optional_components():
     assert result["device"]["device"] in {"cpu", "cuda"}
 
 
-def test_advanced_api_status_and_authorization(client):
+def test_advanced_api_is_available_to_workspace_users(client):
     admin_token, _ = bootstrap(client)
     status = client.get("/api/ml/advanced/status", headers=auth(admin_token))
     assert status.status_code == 200, status.text
@@ -77,20 +71,19 @@ def test_advanced_api_status_and_authorization(client):
             "email": "advanced-standard@example.com",
             "full_name": "Standard User",
             "password": "Standard-User-Password-123!",
-            "role": "user",
-            "plan": "standard",
         },
     )
-    standard_token = client.post(
-        "/api/auth/login",
-        json={"email": "advanced-standard@example.com", "password": "Standard-User-Password-123!"},
-    ).json()["access_token"]
-    assert client.get("/api/ml/advanced/status", headers=auth(standard_token)).status_code == 402
-    assert client.post("/api/ml/advanced/train", headers=auth(standard_token)).status_code == 402
+    standard_token, _ = sign_in(client, "advanced-standard@example.com", "Standard-User-Password-123!")
+    assert client.get("/api/ml/advanced/status", headers=auth(standard_token)).status_code == 200
+    trained = client.post(
+        "/api/ml/advanced/retraining/run",
+        headers=auth(standard_token),
+    )
+    assert trained.status_code == 200, trained.text
 
 
 def test_advanced_baseline_run_is_persisted_without_false_promotion(client, monkeypatch):
-    token = _premium_token(client)
+    token = _workspace_user_token(client)
     monkeypatch.setenv("MLFLOW_TRACKING_URI", "")
     response = client.post(
         "/api/ml/advanced/train?metric=actual&periods=3&backend=baseline",
@@ -111,14 +104,14 @@ def test_advanced_baseline_run_is_persisted_without_false_promotion(client, monk
 
 
 def test_active_forecast_requires_a_promoted_model(client):
-    token = _premium_token(client)
+    token = _workspace_user_token(client)
     response = client.get("/api/ml/advanced/forecast?metric=actual&periods=2", headers=auth(token))
     assert response.status_code == 404
     assert "Train and promote" in response.json()["detail"]
 
 
 def test_drift_monitoring_returns_a_safe_result(client):
-    token = _premium_token(client)
+    token = _workspace_user_token(client)
     response = client.post("/api/ml/advanced/drift", headers=auth(token))
     assert response.status_code == 200, response.text
     body = response.json()

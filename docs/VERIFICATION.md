@@ -1,43 +1,33 @@
-# Build and verification report — FinSight AI Enterprise 3.1.0
+# Verification report
 
-This report describes checks run against the 3.1.0 project tree built from the uploaded `FinSight-AI-main` ZIP. It does not claim that optional external packages, downloaded model weights, GPU drivers, Docker images or a production deployment were exercised when they were not available in the build environment.
-
-## Passed checks
+## Current authentication change set
 
 | Check | Result |
 |---|---|
-| Python bytecode compilation (`python -m compileall -q app`) | Passed |
-| Backend suite (`python -m pytest -q`) | 54 passed |
-| Backend coverage gate (`--cov-fail-under=70`) | Passed; 81.91% on this runner with the project coverage configuration |
-| CPU PyTorch Transformer training and saved-artifact inference | Passed with the runner's preinstalled CPU-only PyTorch 2.10.0 |
-| Chronological period sorting and promotion lifecycle | Passed; includes activation failure preserving the previous promoted model |
-| Scheduler isolation test | Passed; one workspace failure does not block later workspaces |
-| Runtime capability report, authorization and advanced API tests | Passed |
-| JavaScript/JSX syntax parse and transpilation | Passed for both frontend source files using the globally installed TypeScript parser |
-| CSS structural brace check and finance image references | Passed |
-| `package.json` / `package-lock.json` root and direct dependency versions | Passed |
-| Compose and GitHub Actions YAML parsing | Passed |
-| Source checksum manifest on extracted release archive | Passed on the extracted release ZIP using `python scripts/verify-package.py` |
+| Full backend suite | **78 passed, 1 skipped** on Python 3.12 using isolated test dependencies |
+| Focused authentication and recovery tests | **31 passed** |
+| Frontend production build | Passed with Vite 8.4.1 |
+| Docker Compose configuration | `docker compose config --quiet`: passed |
+| Python syntax checks | Pylance found no syntax errors in the changed backend source and test files |
+| Recovery function call sites | Pylance reports all three call sites compatible |
+| Authentication integration | Immediate registration activation, username/email normalization and login, authorization boundaries, password recovery, account preservation, session revocation and no-SMTP behavior are covered by tests |
+| Recovery CLI | Tests verify identifier/password recovery in place, existing admin ID/workspace/role preservation, inactive-admin preservation, hash-free listing, and typed confirmation |
 
-The base CI environment intentionally does not install the heavyweight optional AI stack. `backend/.coveragerc` therefore measures the core application and excludes the model/vector/agent adapter modules that require optional integrations. The runner-specific PyTorch test is still executed when PyTorch is present and is skipped by default CI when it is absent.
+Pytest emitted one non-failing Starlette deprecation warning about its `httpx` test client integration. One existing optional-dependency test was skipped.
 
-## Not verified in this environment
+## Scope and limitations
 
-- **Frontend production bundle:** `npm ci` did not finish because requests to the npm registry timed out. The source was parsed/transpiled and the lockfile was checked, but `npm run build` was not completed.
-- **Optional package-backed integrations:** TensorFlow, Hugging Face Transformers, Sentence Transformers, ChromaDB, FAISS, LangChain, LangGraph, MLflow, Evidently and APScheduler were not installed in this environment. Their install script, adapters and fallback behaviour are included, but those package-specific integration paths still need a smoke test after `scripts/install-advanced-ml.ps1` completes on the target machine.
-- **Pinned PyTorch version and GPU:** the available local CPU smoke test used the runner's preinstalled PyTorch 2.10.0+cpu, not the project optional requirement lower bound. No CUDA device was available. The project detects CUDA and retries PyTorch training on CPU if CUDA execution fails, but a real NVIDIA/CUDA run was not performed.
-- **Model downloads:** FinBERT, the finance embedding model and CrossEncoder weights were not downloaded or executed. Their first use requires network access and may require additional storage.
-- **Docker and browser E2E:** Docker Engine and a browser automation runtime were unavailable. Compose YAML was parsed; container builds and browser-driven workflows were not executed.
-- **Security audit:** npm registry timeouts prevented `npm audit`; `pip-audit` was not run against the optional ML requirements in this workspace.
+- Tests use isolated in-memory SQLite. The installed application database, user records, financial data, uploads, Docker volumes, and running services were not accessed or modified. `.env` was not modified or disclosed.
+- No new user-table schema migration was added: username identifiers reuse the existing unique `users.email` column. The existing additive recovery-table and one-active-admin index migrations were not run against the live database.
+- Docker Compose was parsed only. Docker images were not rebuilt, services were not restarted, and no browser-driven end-to-end session was performed.
+- A production deployment was not attempted or approved. Public production use still requires durable rate limiting, HTTPS/proxy configuration, managed backups and restore testing, and independent security review.
 
-## Runtime and promotion safety
+## Security behavior covered
 
-The regular local setup installs only the lightweight backend requirements. Run `scripts/install-advanced-ml.ps1` separately to install the advanced stack in `backend/.venv`. Model weights remain lazy downloads. Scheduled retraining is off by default and intended for one API scheduler process. Drift comparison requires at least six distinct reporting periods. A neural candidate is promoted only when its chronological holdout MAE beats the naïve last-observation baseline and improves on the currently promoted run for the same workspace and metric. If filesystem activation fails, the candidate is rejected and the previous active model remains promoted.
+- After workspace bootstrap, public registration creates an active ordinary user immediately. Registration cannot set a role, and email and username identifiers are normalized. The login endpoint accepts the new `identifier` field and remains compatible with existing email-based request payloads.
+- User-management APIs reject role assignment. Ordinary users cannot access administrator endpoints; administrators cannot create or promote another administrator, and the final active administrator cannot be deactivated.
+- User recovery credentials are generated randomly, stored as keyed HMAC digests, expire after 15 minutes, are single-use, invalidate the previous unused credential, and enforce failed-attempt and request limits. Completion requires a new password and revokes existing sessions.
+- The local super-administrator utility has no public endpoint, lists IDs and login identifiers without password hashes, requires explicit typed confirmation, changes credentials on the existing user record, preserves its workspace/role/ID, revokes prior sessions, and writes a credential-free audit event.
+- No authentication route or configuration requires SMTP, an email provider, or OTP delivery. The live database and its records were not modified.
 
-The standard Docker image intentionally remains small and does not install the advanced ML stack. The native Windows TensorFlow backend is CPU-oriented; PyTorch CUDA depends on a compatible CUDA-enabled PyTorch wheel and NVIDIA driver. Review third-party model-weight licenses before commercial use, especially the default FinBERT model card.
-
-## Source provenance and archive safety
-
-The latest uploaded `FinSight-AI-main` ZIP was selected as the source baseline. Three older `FinSight-AI-Enterprise-3.0-Pro-Verified` archives were duplicate variants and were not used as replacement source. The uploaded premium finance UI package contained the same stylesheet and two finance image assets already present in the newer baseline; those assets remain included.
-
-The four checksum mismatches found in the original source manifest were repaired by regenerating the manifest for this release. The final archive excludes private `.env` files, local database files, uploaded documents, trained model weights, vector indexes, MLflow stores, virtual environments, `node_modules`, generated frontend builds, logs, bytecode and test caches.
+See [ACCESS_CONTROL.md](ACCESS_CONTROL.md) and [OPERATIONS.md](OPERATIONS.md) for authentication and recovery procedures.

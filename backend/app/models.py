@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
 
@@ -26,6 +26,12 @@ class User(Base):
         CheckConstraint("role IN ('admin','user')", name="ck_users_role"),
         CheckConstraint("plan IN ('standard','premium')", name="ck_users_plan"),
         UniqueConstraint("organization_id", "email", name="uq_user_org_email"),
+        Index(
+            "uq_users_one_active_admin_per_org",
+            "organization_id",
+            unique=True,
+            sqlite_where=text("role = 'admin' AND is_active = 1"),
+        ).ddl_if(dialect="sqlite"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -33,16 +39,11 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(20), default="user", nullable=False)
-    plan: Mapped[str] = mapped_column(String(20), default="standard", nullable=False)
+    legacy_plan: Mapped[str] = mapped_column("plan", String(20), default="standard", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     organization: Mapped[Organization] = relationship(back_populates="users")
-
-    @property
-    def has_premium_access(self) -> bool:
-        return self.role == "admin" or self.plan == "premium"
-
 
 class FinancialRecord(Base):
     __tablename__ = "financial_records"
@@ -92,6 +93,18 @@ class AuthSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PasswordRecoveryCredential(Base):
+    """Hashed, one-time credential issued by the workspace administrator."""
+    __tablename__ = "password_recovery_credentials"
+    credential_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    issued_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class MLRun(Base):

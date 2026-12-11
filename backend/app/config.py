@@ -41,13 +41,15 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 # process working directory (PowerShell, Docker, tests or ASGI import path).
 def _backend_data_path(variable: str, default: str) -> Path:
     raw = Path(os.getenv(variable, default)).expanduser()
+
     if raw.is_absolute():
         return raw.resolve()
+
     # Backward compatibility with the initial upgrade's ./backend/data/... value.
     if raw.parts and raw.parts[0].lower() == "backend":
         return (PROJECT_ROOT / raw).resolve()
-    return (BACKEND_ROOT / raw).resolve()
 
+    return (BACKEND_ROOT / raw).resolve()
 
 VECTOR_STORE_DIR = _backend_data_path("VECTOR_STORE_DIR", "data/vector_store")
 MODEL_STORE_DIR = _backend_data_path("MODEL_STORE_DIR", "data/models")

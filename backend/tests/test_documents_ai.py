@@ -1,18 +1,18 @@
-from conftest import auth, bootstrap
+from conftest import auth, bootstrap, sign_in
 
 
-def premium_user(client):
+def workspace_user(client):
     admin_token, _ = bootstrap(client)
     created = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "premium@example.com", "full_name": "Premium User",
-        "password": "Premium-User-Password-123!", "role": "user", "plan": "premium",
+        "password": "Premium-User-Password-123!",
     }).json()
-    login = client.post("/api/auth/login", json={"email": "premium@example.com", "password": "Premium-User-Password-123!"})
-    return login.json()["access_token"]
+    token, _ = sign_in(client, "premium@example.com", "Premium-User-Password-123!")
+    return token
 
 
 def test_document_ingest_and_search(client):
-    token = premium_user(client)
+    token = workspace_user(client)
     text = b"Travel policy: all international travel above INR 100000 requires CFO approval. Department managers must attach receipts."
     uploaded = client.post("/api/documents/upload", headers=auth(token), files={"file": ("travel-policy.txt", text, "text/plain")})
     assert uploaded.status_code == 200, uploaded.text
@@ -23,15 +23,43 @@ def test_document_ingest_and_search(client):
     assert found.json()["results"][0]["source"] == "travel-policy.txt"
 
 
-def test_document_search_is_org_scoped_and_requires_premium(client):
+def test_document_search_is_org_scoped_and_available_to_workspace_users(client, monkeypatch):
+    from app.database import SessionLocal
+    from app.models import Document, Organization
+    from app.ml import hybrid_rag
+
     admin_token, _ = bootstrap(client)
+    with SessionLocal() as db:
+        other = Organization(name="Isolated Documents", slug="isolated-documents")
+        db.add(other)
+        db.flush()
+        db.add(Document(
+            organization_id=other.id, uploaded_by=None, filename="private.txt",
+            content_type="text/plain", text_content="restricted-acquisition-phrase",
+        ))
+        db.commit()
+    monkeypatch.setattr(hybrid_rag, "create_vector_store", lambda: None)
+    assert client.get("/api/documents", headers=auth(admin_token)).json() == []
+    search = client.get(
+        "/api/documents/search?q=restricted-acquisition-phrase",
+        headers=auth(admin_token),
+    )
+    assert search.status_code == 200
+    assert search.json()["results"] == []
+
     standard = client.post("/api/admin/users", headers=auth(admin_token), json={
         "email": "basic@example.com", "full_name": "Basic User",
-        "password": "Basic-User-Password-123!", "role": "user", "plan": "standard",
+        "password": "Basic-User-Password-123!",
     }).json()
-    standard_token = client.post("/api/auth/login", json={"email": "basic@example.com", "password": "Basic-User-Password-123!"}).json()["access_token"]
-    assert client.get("/api/documents", headers=auth(standard_token)).status_code == 402
-    assert client.post("/api/documents/upload", headers=auth(standard_token), files={"file": ("doc.txt", b"approval policy", "text/plain")}).status_code == 402
+    standard_token, _ = sign_in(client, "basic@example.com", "Basic-User-Password-123!")
+    assert client.get("/api/documents", headers=auth(standard_token)).json() == []
+    uploaded = client.post(
+        "/api/documents/upload",
+        headers=auth(standard_token),
+        files={"file": ("doc.txt", b"approval policy", "text/plain")},
+    )
+    assert uploaded.status_code == 200
+    assert client.get("/api/documents", headers=auth(standard_token)).json()[0]["filename"] == "doc.txt"
 
 
 def test_ai_status_does_not_expose_keys(client):
@@ -44,7 +72,7 @@ def test_ai_status_does_not_expose_keys(client):
 
 
 def test_chat_falls_back_to_deterministic_answer(client):
-    token = premium_user(client)
+    token = workspace_user(client)
     response = client.post("/api/chat", headers=auth(token), json={"question": "Summarize financial performance"})
     assert response.status_code == 200
     assert "budget" in response.json()["answer"].lower()

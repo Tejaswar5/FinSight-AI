@@ -3,6 +3,13 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from .ml.financial_transformer import sort_period_frame
+
+
+def aggregate_periods(df: pd.DataFrame, metric: str) -> pd.DataFrame:
+    """Aggregate a financial metric and return periods in chronological order."""
+    grouped = df.groupby("period", sort=False)[metric].sum(min_count=1).dropna().reset_index()
+    return sort_period_frame(grouped, "period")
 
 
 def forecast_series(df: pd.DataFrame, periods: int = 4, metric: str = "actual") -> list[dict]:
@@ -12,7 +19,7 @@ def forecast_series(df: pd.DataFrame, periods: int = 4, metric: str = "actual") 
         raise ValueError(f"Dataset does not contain usable {metric} values")
     if periods < 1 or periods > 24:
         raise ValueError("periods must be between 1 and 24")
-    grouped = df.groupby("period", sort=False)[metric].sum(min_count=1).dropna().reset_index()
+    grouped = aggregate_periods(df, metric)
     values = grouped[metric].astype(float).to_numpy()
     if len(values) == 0:
         return []
@@ -76,7 +83,7 @@ def _regression_metrics(actual: np.ndarray, predicted: np.ndarray) -> dict:
 def train_forecast_model(df: pd.DataFrame, periods: int = 4, metric: str = "actual") -> dict:
     """Train and chronologically backtest a compact trend model against a naïve baseline.
 
-    No model weights are downloaded. Inputs are period aggregates in source-file order,
+    No model weights are downloaded. Inputs are period aggregates in chronological order,
     the validation window is always the latest observations, and the selected method is
     refit on all available observations before forecast generation.
     """
@@ -86,7 +93,7 @@ def train_forecast_model(df: pd.DataFrame, periods: int = 4, metric: str = "actu
         raise ValueError("periods must be between 1 and 24")
     if metric not in df.columns:
         raise ValueError(f"Dataset does not contain {metric} values")
-    grouped = df.groupby("period", sort=False)[metric].sum(min_count=1).dropna().reset_index()
+    grouped = aggregate_periods(df, metric)
     values = grouped[metric].astype(float).to_numpy()
     labels = grouped["period"].astype(str).tolist()
     if len(values) < 3:
@@ -146,7 +153,7 @@ def train_forecast_model(df: pd.DataFrame, periods: int = 4, metric: str = "actu
         "features": {
             "features": ["period_index"],
             "target": metric,
-            "aggregation": "sum by period, preserving first-seen import order",
+            "aggregation": "sum by period, ordered chronologically",
             "split": "chronological; latest observations held out",
             "candidate_models": ["linear_trend", "naive_last_value"],
             "selection_rule": "choose lower holdout MAE; ties select linear_trend",
